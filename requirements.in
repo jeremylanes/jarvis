@@ -7,3 +7,4 @@ PySide6
 numpy
 langchain
 langchain-ollama
+openai-whisper
