@@ -2,125 +2,149 @@
 JARVIS Assistant Main Module.
 
 This module sets up the JARVIS AI agent powered by LangChain and Ollama,
-integrated with an automatic real-time streaming speech recognition system (Vosk)
+integrated with an automatic speech recognition system (Whisper)
 and direct keyboard input support.
 
-Speech recognition operates in real-time, streaming spoken words directly to the console
-and automatically detecting end-of-speech silence to trigger JARVIS responses.
+Speech recognition records microphone audio until end-of-speech silence is
+detected, then transcribes the utterance with Whisper for accurate results.
 
 **Usage example**::
 
     python src/main.py
 """
 
-import json
 import queue
 import select
 import sys
+import time
 import warnings
-from pathlib import Path
 
+import numpy as np
 import sounddevice as sd
-# import whisper
+import whisper
 from langchain.agents import create_agent  # noqa
 from langchain_core._api.beta_decorator import LangChainBetaWarning
 from langchain_ollama import ChatOllama  # noqa
-from vosk import KaldiRecognizer, Model
 
 from tools import current_time  # noqa
 
 warnings.filterwarnings("ignore", category=LangChainBetaWarning)
 
-# Paths for Vosk offline speech recognition model
-BASE_DIR = Path(__file__).resolve().parent
-VOSK_MODEL_PATH = BASE_DIR / "speech2text2speech/model/vosk-model-small-fr-0.22"
+# Whisper model size: "tiny" | "base" | "small" | "medium" | "large"
+# "small" is a good accuracy/latency trade-off for French offline STT.
+WHISPER_MODEL_NAME = "small"
+SAMPLE_RATE = 16000
+BLOCK_SIZE = 2000  # 125 ms at 16 kHz — responsive VAD
+SILENCE_RMS_THRESHOLD = 0.012
+SILENCE_DURATION_S = 1.2
+MIN_SPEECH_DURATION_S = 0.35
+MAX_UTTERANCE_S = 30.0
 
-# Global model caches
-_vosk_model = None
+# Global model cache
 _whisper_model = None
 
 
-def load_vosk_model(model_path: Path = VOSK_MODEL_PATH) -> Model | None:
+def load_whisper_model(model_name: str = WHISPER_MODEL_NAME):
     """
-    Load the Vosk acoustic model from the local model directory.
+    Load and cache the Whisper speech recognition model.
 
-    :param model_path: Path to the Vosk model directory.
-    :type model_path: pathlib.Path
-    :return: Loaded Vosk Model object if path exists, otherwise None.
-    :rtype: vosk.Model | None
+    :param model_name: Whisper model size name (e.g. ``"small"``).
+    :type model_name: str
+    :return: Loaded Whisper model, or None if loading failed.
+    :rtype: whisper.Whisper | None
 
     **Usage example**::
 
-        from pathlib import Path
-        model = load_vosk_model(Path("src/speech2text2speech/model/vosk-model-small-fr-0.22"))
+        model = load_whisper_model("small")
     """
-    global _vosk_model
-    if _vosk_model is not None:
-        return _vosk_model
+    global _whisper_model
+    if _whisper_model is not None:
+        return _whisper_model
 
-    if model_path.exists():
-        try:
-            print(f"Loading local Vosk model from {model_path.name}...")
-            _vosk_model = Model(str(model_path))
-            print("Vosk model loaded successfully.")
-            return _vosk_model
-        except Exception as err:
-            print(f"Failed to load Vosk model: {err}")
-            return None
-    return None
+    try:
+        print(f"Loading Whisper model ({model_name})...")
+        _whisper_model = whisper.load_model(model_name)
+        print("Whisper model loaded successfully.")
+        return _whisper_model
+    except Exception as err:
+        print(f"Failed to load Whisper model: {err}")
+        return None
 
 
-def get_user_input_stream(model_path: Path = VOSK_MODEL_PATH) -> str:
+def _rms_int16(audio_bytes: bytes) -> float:
+    """Return normalised RMS energy for an int16 mono PCM chunk."""
+    samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32)
+    if samples.size == 0:
+        return 0.0
+    return float(np.sqrt(np.mean(samples * samples)) / 32768.0)
+
+
+def _transcribe_utterance(model, audio_int16: np.ndarray) -> str:
     """
-    Capture user input seamlessly via live audio streaming or direct keyboard entry.
+    Transcribe a complete int16 mono utterance with Whisper (French).
 
-    Listens to microphone audio using sounddevice and Vosk, streaming transcribed text
-    live to stdout as the user speaks. Automatically returns the final text when silence
-    is detected, or reads a line directly from keyboard input if the user types.
+    :param model: Loaded Whisper model.
+    :param audio_int16: Raw PCM samples as int16 numpy array.
+    :return: Recognised text, stripped.
+    :rtype: str
+    """
+    if audio_int16.size == 0:
+        return ""
 
-    :param model_path: Path to the local Vosk speech recognition model directory.
-    :type model_path: pathlib.Path
+    audio_float = audio_int16.astype(np.float32) / 32768.0
+    result = model.transcribe(
+        audio_float,
+        language="fr",
+        fp16=False,
+        task="transcribe",
+        condition_on_previous_text=False,
+        temperature=0.0,
+        no_speech_threshold=0.6,
+        compression_ratio_threshold=2.4,
+    )
+    return (result.get("text") or "").strip()
+
+
+def get_user_input_stream() -> str:
+    """
+    Capture user input via microphone (Whisper) or direct keyboard entry.
+
+    Records audio until speech followed by silence is detected, then runs a
+    single Whisper transcription on the full utterance. Keyboard Enter still
+    returns typed text immediately.
+
     :return: Transcribed speech or typed keyboard input from the user.
     :rtype: str
 
     **Usage example**::
 
-        from pathlib import Path
-        text = get_user_input_stream(Path("src/speech2text2speech/model/vosk-model-small-fr-0.22"))
+        text = get_user_input_stream()
         print(f"Captured input: {text}")
     """
-    model = load_vosk_model(model_path)
+    model = load_whisper_model()
     if model is None:
-        # Fallback to standard input if Vosk model is unavailable
-        return input("🧑‍💬 You: ").strip()
+        return input("You: ").strip()
 
-    audio_queue = queue.Queue()
+    audio_queue: queue.Queue[bytes] = queue.Queue()
 
     def audio_callback(indata, frames, time_info, status):
-        """
-        Callback function for sounddevice RawInputStream to enqueue audio chunks.
-
-        :param indata: Raw audio sample bytes.
-        :param frames: Frame count in block.
-        :param time_info: PortAudio timestamp information.
-        :param status: Stream status flags.
-        """
+        """Enqueue raw microphone chunks from sounddevice."""
         if status:
             print(f"Audio stream status: {status}", file=sys.stderr)
         audio_queue.put(bytes(indata))
 
-    sample_rate = 16000
-    rec = KaldiRecognizer(model, sample_rate)
+    print("\nYou (speak or type): ", end="", flush=True)
 
-    print("\n🧑‍💬 You (speak or type): ", end="", flush=True)
-
-    showing_partial = False
-    # typed_buffer = ""
+    chunks: list[bytes] = []
+    speech_started = False
+    speech_started_at: float | None = None
+    last_voice_at: float | None = None
+    showing_activity = False
 
     try:
         with sd.RawInputStream(
-            samplerate=sample_rate,
-            blocksize=8000,
+            samplerate=SAMPLE_RATE,
+            blocksize=BLOCK_SIZE,
             dtype="int16",
             channels=1,
             callback=audio_callback,
@@ -131,28 +155,51 @@ def get_user_input_stream(model_path: Path = VOSK_MODEL_PATH) -> str:
                 if rlist:
                     line = sys.stdin.readline()
                     if line:
-                        if showing_partial:
-                            print()  # New line if partial text was showing
+                        if showing_activity:
+                            print()
                         return line.strip()
 
-                # Process enqueued audio chunks
                 while not audio_queue.empty():
                     data = audio_queue.get_nowait()
-                    if rec.AcceptWaveform(data):
-                        result = json.loads(rec.Result())
-                        final_text = result.get("text", "").strip()
-                        if final_text:
-                            if showing_partial:
-                                print(f"\r🧑‍💬 You: {final_text}")
-                            else:
-                                print(final_text)
-                            return final_text
-                    else:
-                        partial_res = json.loads(rec.PartialResult())
-                        partial_text = partial_res.get("partial", "").strip()
-                        if partial_text:
-                            print(f"\r🧑‍💬 You: {partial_text} ", end="", flush=True)
-                            showing_partial = True
+                    energy = _rms_int16(data)
+                    now = time.monotonic()
+
+                    if energy >= SILENCE_RMS_THRESHOLD:
+                        if not speech_started:
+                            speech_started = True
+                            speech_started_at = now
+                            chunks = []
+                        chunks.append(data)
+                        last_voice_at = now
+                        print("\rYou: ... ", end="", flush=True)
+                        showing_activity = True
+                    elif speech_started:
+                        chunks.append(data)
+
+                        speech_len = now - (speech_started_at or now)
+                        silent_for = now - (last_voice_at or now)
+                        too_long = speech_len >= MAX_UTTERANCE_S
+                        ended = (
+                            silent_for >= SILENCE_DURATION_S
+                            and speech_len >= MIN_SPEECH_DURATION_S
+                        )
+
+                        if ended or too_long:
+                            print("\rYou: (transcribing...) ", end="", flush=True)
+                            audio = np.frombuffer(b"".join(chunks), dtype=np.int16)
+                            text = _transcribe_utterance(model, audio)
+
+                            chunks = []
+                            speech_started = False
+                            speech_started_at = None
+                            last_voice_at = None
+                            showing_activity = False
+
+                            if text:
+                                print(f"\rYou: {text}")
+                                return text
+
+                            print("\rYou (speak or type): ", end="", flush=True)
 
     except KeyboardInterrupt:
         print("\nInput interrupted.")
@@ -273,7 +320,7 @@ def main() -> None:
     """
     Main loop for running the JARVIS voice & text interactive assistant.
 
-    Repeatedly captures user input (streaming speech or keyboard text) and streams
+    Repeatedly captures user input (speech or keyboard text) and streams
     the agent's response to the console until 'exit' or 'quit' is received.
 
     **Usage example**::
@@ -294,7 +341,7 @@ def main() -> None:
             {"messages": [{"role": "user", "content": user_input}]}, version="v3"
         )
 
-        print("🤖 JARVIS: ", end="", flush=True)
+        print("JARVIS: ", end="", flush=True)
         for message in stream.messages:
             for delta in message.text:
                 print(delta, end="", flush=True)
