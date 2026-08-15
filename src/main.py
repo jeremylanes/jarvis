@@ -32,7 +32,7 @@ warnings.filterwarnings("ignore", category=LangChainBetaWarning)
 
 # Whisper model size: "tiny" | "base" | "small" | "medium" | "large"
 # "small" is a good accuracy/latency trade-off for French offline STT.
-WHISPER_MODEL_NAME = "small"
+WHISPER_MODEL_NAME = "medium"
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 2000  # 125 ms at 16 kHz — responsive VAD
 SILENCE_RMS_THRESHOLD = 0.012
