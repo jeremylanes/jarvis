@@ -44,6 +44,7 @@ import logging
 import queue
 import re
 import select
+import shutil
 import sys
 import threading
 import time
@@ -63,6 +64,33 @@ logger = logging.getLogger(__name__)
 # Robust path resolution
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "model/vosk-model-small-fr-0.22"
+
+
+def _truncate_to_terminal_width(text: str, prefix: str = "", margin: int = 2) -> str:
+    """
+    Truncate text from the left with an ellipsis so the line fits within terminal columns.
+
+    This prevents carriage-return (``\\r``) overwrites from overflowing and creating
+    cascading wrapped lines during live streaming transcription.
+
+    :param text: Text string to format and fit.
+    :type text: str
+    :param prefix: Optional prefix prepended to the line (e.g. ``"You: "``).
+    :type prefix: str
+    :param margin: Safety margin columns subtracted from terminal width.
+    :type margin: int
+    :return: Truncated text suitable for single-line live streaming display.
+    :rtype: str
+
+    **Usage example**::
+
+        fitted = _truncate_to_terminal_width("Very long recognized text", prefix="You: ")
+    """
+    cols = shutil.get_terminal_size((80, 24)).columns
+    max_len = max(10, cols - len(prefix) - margin)
+    if len(text) > max_len:
+        return "..." + text[-(max_len - 3):]
+    return text
 
 
 @dataclass
@@ -257,7 +285,8 @@ class SpeechToText:
                                 last_speech_time = time.time()
                                 accumulated_chunks.append(chunk_text)
                                 current_disp = " ".join(accumulated_chunks)
-                                print(f"\rYou: {current_disp} \033[K", end="", flush=True)
+                                disp_text = _truncate_to_terminal_width(current_disp, prefix="You: ")
+                                print(f"\rYou: {disp_text} \033[K", end="", flush=True)
                         else:
                             part_res = json.loads(self.rec.PartialResult())
                             partial = part_res.get("partial", "").strip()
@@ -265,7 +294,8 @@ class SpeechToText:
                                 speech_started = True
                                 last_speech_time = time.time()
                                 current_disp = " ".join(accumulated_chunks + [partial])
-                                print(f"\rYou: {current_disp} \033[K", end="", flush=True)
+                                disp_text = _truncate_to_terminal_width(current_disp, prefix="You: ")
+                                print(f"\rYou: {disp_text} \033[K", end="", flush=True)
 
                     if speech_started:
                         if time.time() - last_speech_time >= timeout_silence:
@@ -276,12 +306,12 @@ class SpeechToText:
 
                             full_utterance = " ".join(accumulated_chunks).strip()
                             if full_utterance:
-                                print(f"\rYou: {full_utterance}\033[K")
+                                print(f"\r\033[KYou: {full_utterance}")
                                 return full_utterance
 
                             speech_started = False
                             accumulated_chunks = []
-                            print("\rYou (speak or type): \033[K", end="", flush=True)
+                            print("\r\033[KYou (speak or type): ", end="", flush=True)
 
                     time.sleep(0.01)
 
@@ -331,7 +361,8 @@ class SpeechToText:
 
                                 self.hide_listening()
                                 self.current_paragraph += text + " "
-                                print(f"\r{self.current_paragraph.strip()} \033[K", end="", flush=True)
+                                disp_text = _truncate_to_terminal_width(self.current_paragraph.strip())
+                                print(f"\r{disp_text} \033[K", end="", flush=True)
                                 self.last_speech_time = time.time()
                         else:
                             partial = json.loads(self.rec.PartialResult()).get("partial", "").strip()
@@ -343,7 +374,8 @@ class SpeechToText:
 
                                 self.hide_listening()
                                 current_disp = (self.current_paragraph + partial).strip()
-                                print(f"\r{current_disp} \033[K", end="", flush=True)
+                                disp_text = _truncate_to_terminal_width(current_disp)
+                                print(f"\r{disp_text} \033[K", end="", flush=True)
                                 self.last_speech_time = time.time()
 
                     except queue.Empty:
