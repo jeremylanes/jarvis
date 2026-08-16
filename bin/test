@@ -15,6 +15,7 @@ from speech2text2speech import (
     attach_to_tts,
     load_whisper_model,
 )
+from tools import ALL_TOOLS, current_time, system_metrics, calculate, get_weather, manage_notes, open_app_or_url
 from main import clean_llm_response
 
 print('Testing clean_llm_response...')
@@ -22,6 +23,29 @@ raw = '<think>Internal thought</think>Bonjour Mr.'
 cleaned = clean_llm_response(raw)
 assert cleaned == 'Bonjour Mr.', f'Expected Bonjour Mr., got {cleaned}'
 print('clean_llm_response OK')
+
+print('Testing Tools package...')
+assert len(ALL_TOOLS) == 6, f'Expected 6 tools, got {len(ALL_TOOLS)}'
+
+time_res = current_time.invoke({})
+assert 'ISO:' in time_res
+print('Tool current_time OK')
+
+metrics_res = system_metrics.invoke({})
+assert 'CPU Load:' in metrics_res
+assert 'RAM:' in metrics_res
+print('Tool system_metrics OK')
+
+calc_res = calculate.invoke({'expression': 'sqrt(144) * 2 + 5'})
+assert calc_res == '29.0', f'Expected 29.0, got {calc_res}'
+print('Tool calculate OK')
+
+note_add = manage_notes.invoke({'action': 'add', 'content': 'Test automated note'})
+assert 'Note saved successfully' in note_add
+note_list = manage_notes.invoke({'action': 'list'})
+assert 'Test automated note' in note_list
+manage_notes.invoke({'action': 'clear'})
+print('Tool manage_notes OK')
 
 print('Testing Whisper CPU loading...')
 whisper_model = load_whisper_model('base', device='cpu')

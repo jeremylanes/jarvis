@@ -19,7 +19,7 @@ from langchain_core._api.beta_decorator import LangChainBetaWarning
 from langchain_ollama import ChatOllama  # noqa
 
 from speech2text2speech import JarvisHologram, SpeechToTextToSpeech
-from tools.main import current_time
+from tools import ALL_TOOLS
 
 warnings.filterwarnings("ignore", category=LangChainBetaWarning)
 logger = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ llm = ChatOllama(
 
 agent = create_agent(
     model=llm,
-    tools=[current_time],
+    tools=ALL_TOOLS,
     system_prompt=(
         """
             You are JARVIS, a highly advanced personal operating system created by Jeremy LANE.
