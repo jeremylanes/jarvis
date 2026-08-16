@@ -1,46 +1,50 @@
 """
-    Speech-to-Text and Text-to-Speech pipeline module.
+Speech-to-Text and Text-to-Speech pipeline module.
 
-    This module provides three dataclass-based components for building a local,
-    offline voice assistant pipeline:
+This module provides three dataclass-based components for building a local,
+offline voice assistant pipeline:
 
-    - :class:`SpeechToText`  – captures microphone input, transcribes it with Vosk
-    and persists paragraphs to a JSON file.
-    - :class:`TextToSpeech`  – synthesises speech from text with Piper and plays it
-    back through the default audio output.
-    - :class:`SpeechToTextToSpeech` – a convenience class that composes both
-    capabilities through multiple inheritance.
+- :class:`SpeechToText` – captures microphone input, streams live transcription with Vosk
+  and supports both single-turn capture and continuous paragraph logging.
+- :class:`TextToSpeech` – synthesises speech from text with Piper, plays audio through sounddevice,
+  streams words synchronously to the terminal, and pulses holographic amplitude in real time.
+- :class:`SpeechToTextToSpeech` – a convenience class that composes both capabilities through
+  multiple inheritance.
 
-    All speech recognition is performed offline using a Vosk model stored under
-    ``model/vosk-model-small-fr-0.22/`` relative to this file.  TTS synthesis
-    relies on a Piper ONNX model stored under
-    ``model/piper/fr_FR-upmc-medium.onnx``.
+All speech recognition is performed offline using a Vosk model stored under
+``model/vosk-model-small-fr-0.22/`` relative to this file. TTS synthesis
+relies on a Piper ONNX model stored under
+``model/piper/fr_FR-upmc-medium.onnx``.
 
-    **Usage example**::
+**Usage example**::
 
-        # Text-to-speech only
-        from speech2text2speech.main import TextToSpeech
+    # Text-to-speech only
+    from speech2text2speech.main import TextToSpeech
 
-        tts = TextToSpeech()
-        tts.speak("Hello, world!")
+    tts = TextToSpeech()
+    tts.speak("Bonjour Monsieur.")
 
-        # Full speech-to-text loop (blocks until Ctrl-C)
-        from speech2text2speech.main import SpeechToText
+    # Live conversational turn capture
+    from speech2text2speech.main import SpeechToText
 
-        stt = SpeechToText()
-        stt.start_listening()
+    stt = SpeechToText()
+    user_input = stt.listen_user_turn()
+    print(f"Captured: {user_input}")
 
-        # Combined pipeline
-        from speech2text2speech.main import SpeechToTextToSpeech
+    # Combined pipeline
+    from speech2text2speech.main import SpeechToTextToSpeech
 
-        agent = SpeechToTextToSpeech()
-        agent.start_listening()
+    agent = SpeechToTextToSpeech()
+    agent.speak("Système prêt.")
 """
 
 import io
 import json
 import logging
 import queue
+import re
+import select
+import sys
 import threading
 import time
 import wave
@@ -48,6 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
+import numpy as np
 import sounddevice as sd
 import soundfile as sf
 from piper.voice import PiperVoice
@@ -63,42 +68,40 @@ MODEL_PATH = BASE_DIR / "model/vosk-model-small-fr-0.22"
 @dataclass
 class SpeechToText:
     """
-        Offline speech-to-text transcriber backed by Vosk.
+    Offline speech-to-text transcriber backed by Vosk.
 
-        Captures raw audio from the default microphone at 16 kHz, feeds it to a
-        :class:`vosk.KaldiRecognizer` and accumulates recognised words into
-        paragraphs.  A paragraph is flushed to disk (JSON) after 3 seconds of
-        silence.
+    Captures raw audio from the default microphone at 16 kHz, feeds it to a
+    :class:`vosk.KaldiRecognizer`, and streams recognised partial words in real-time.
+    Supports both conversational turn capture and continuous paragraph persistence.
 
-        :param q: Thread-safe queue used to pass raw audio chunks from the
-            sounddevice callback to the recognition loop.
-        :type q: queue.Queue
-        :param model: Loaded Vosk acoustic model.
-        :type model: vosk.Model
-        :param rec: Kaldi recogniser initialised at 16 000 Hz.
-        :type rec: vosk.KaldiRecognizer
-        :param accumulated_text: List of completed paragraphs collected during the
-            current session.
-        :type accumulated_text: list
-        :param current_paragraph: Buffer for the paragraph being built from the
-            most recent speech burst.
-        :type current_paragraph: str
-        :param last_speech_time: Unix timestamp of the last detected speech event,
-            used to detect silence gaps.
-        :type last_speech_time: float
-        :param is_listening_msg_visible: Tracks whether the ``Listening...``
-            indicator is currently printed on stdout so it can be erased cleanly.
-        :type is_listening_msg_visible: bool
-        :param json_path: Filesystem path where transcription paragraphs are
-            persisted as a JSON array.
-        :type json_path: pathlib.Path
+    :param q: Thread-safe queue used to pass raw audio chunks from the
+        sounddevice callback to the recognition loop.
+    :type q: queue.Queue
+    :param model: Loaded Vosk acoustic model.
+    :type model: vosk.Model
+    :param rec: Kaldi recogniser initialised at 16 000 Hz.
+    :type rec: vosk.KaldiRecognizer
+    :param accumulated_text: List of completed paragraphs collected during the
+        current session.
+    :type accumulated_text: list
+    :param current_paragraph: Buffer for the paragraph being built from the
+        most recent speech burst.
+    :type current_paragraph: str
+    :param last_speech_time: Unix timestamp of the last detected speech event,
+        used to detect silence gaps.
+    :type last_speech_time: float
+    :param is_listening_msg_visible: Tracks whether the ``Listening...``
+        indicator is currently printed on stdout so it can be erased cleanly.
+    :type is_listening_msg_visible: bool
+    :param json_path: Filesystem path where transcription paragraphs are
+        persisted as a JSON array.
+    :type json_path: pathlib.Path
 
-        **Usage example**::
+    **Usage example**::
 
-            stt = SpeechToText()
-            # Blocks until KeyboardInterrupt (Ctrl-C)
-            stt.start_listening()
-            # Paragraphs are saved to BASE_DIR / "transcription.json"
+        stt = SpeechToText()
+        user_input = stt.listen_user_turn()
+        print(f"Captured: {user_input}")
     """
 
     q: queue.Queue = field(default_factory=queue.Queue)
@@ -112,129 +115,196 @@ class SpeechToText:
 
     def __post_init__(self):
         """
-            Initialise the Kaldi recogniser after the dataclass fields are set.
+        Initialise the Kaldi recogniser after the dataclass fields are set.
 
-            :class:`vosk.KaldiRecognizer` requires a fully loaded
-            :class:`vosk.Model` instance, which is only available after
-            ``__init__`` has run, hence the use of ``__post_init__``.
+        :class:`vosk.KaldiRecognizer` requires a fully loaded
+        :class:`vosk.Model` instance, which is only available after
+        ``__init__`` has run, hence the use of ``__post_init__``.
 
-            Calls ``super().__post_init__()`` so that cooperative multiple
-            inheritance works correctly when :class:`SpeechToTextToSpeech`
-            inherits from both :class:`SpeechToText` and :class:`TextToSpeech`.
+        Calls ``super().__post_init__()`` so that cooperative multiple
+        inheritance works correctly when :class:`SpeechToTextToSpeech`
+        inherits from both :class:`SpeechToText` and :class:`TextToSpeech`.
         """
         self.rec = KaldiRecognizer(self.model, 16000)
-        # Propagate __post_init__ along the MRO for cooperative multiple inheritance
-        # (required by SpeechToTextToSpeech which inherits from both dataclasses).
-        if hasattr(super(), '__post_init__'):
+        if hasattr(super(), "__post_init__"):
             super().__post_init__()
 
     def callback(self, indata, frames, time_info, status):
         """
-            sounddevice stream callback — enqueues raw audio bytes.
+        Sounddevice stream callback that enqueues raw audio bytes.
 
-            This method is called by sounddevice on a background thread each time a
-            new audio block is available.  It simply converts the incoming buffer to
-            bytes and pushes it onto :attr:`q` for consumption by the recognition
-            loop in :meth:`start_listening`.
+        :param indata: Raw audio samples provided by sounddevice.
+        :param frames: Number of frames in the block.
+        :param time_info: Timing information from PortAudio.
+        :param status: Stream status flags.
 
-            :param indata: Raw audio samples provided by sounddevice.
-            :param frames: Number of frames in the block (unused here).
-            :param time_info: Timing information from PortAudio (unused here).
-            :param status: Stream status flags (unused here).
+        **Usage example**::
 
-            **Usage example**::
-
-                # Registered automatically by start_listening(); not called directly.
-                stream = sd.RawInputStream(callback=stt.callback, ...)
+            stream = sd.RawInputStream(callback=stt.callback, ...)
         """
+        if status:
+            logger.warning("Audio input stream status: %s", status)
         self.q.put(bytes(indata))
 
-    def save_transcription(self, final=False):
+    def save_transcription(self, final: bool = False):
         """
-            Flush the current paragraph buffer and persist all paragraphs to disk.
+        Flush the current paragraph buffer and persist all paragraphs to disk.
 
-            If :attr:`current_paragraph` contains non-whitespace text it is appended
-            to :attr:`accumulated_text` and the buffer is cleared.  The full list is
-            then serialised to :attr:`json_path` as a UTF-8 JSON array.
+        :param final: Semantic flag indicating whether this is the end-of-session save.
+        :type final: bool
 
-            :param final: Semantic flag indicating whether this is the end-of-session
-                save.  Currently unused in the logic but reserved for future
-                extension (e.g. adding a ``"final": true`` marker to the JSON).
-            :type final: bool
+        **Usage example**::
 
-            **Usage example**::
-
-                stt = SpeechToText()
-                stt.current_paragraph = "Hello world"
-                stt.save_transcription()
-                # BASE_DIR / "transcription.json" now contains ["Hello world"]
+            stt = SpeechToText()
+            stt.current_paragraph = "Hello world"
+            stt.save_transcription()
         """
         if self.current_paragraph.strip():
             self.accumulated_text.append(self.current_paragraph.strip())
             self.current_paragraph = ""
 
-        with open(self.json_path, "w", encoding="utf-8") as f:
-            json.dump(self.accumulated_text, f, ensure_ascii=False, indent=4)
+        try:
+            with open(self.json_path, "w", encoding="utf-8") as f:
+                json.dump(self.accumulated_text, f, ensure_ascii=False, indent=4)
+        except Exception as err:
+            logger.error("Failed to save transcription: %s", err)
 
     def show_listening(self):
         """
-            Print the ``Listening...`` indicator on stdout.
+        Print the ``Listening...`` indicator on stdout.
 
-            Uses a carriage-return trick so the indicator occupies the current line
-            without scrolling the terminal.  Sets :attr:`is_listening_msg_visible`
-            to ``True`` so :meth:`hide_listening` knows the line must be erased.
+        **Usage example**::
 
-            **Usage example**::
-
-                stt = SpeechToText()
-                stt.show_listening()   # prints "Listening..." on the current line
+            stt = SpeechToText()
+            stt.show_listening()
         """
         print("\rListening...        ", end="\rListening...", flush=True)
         self.is_listening_msg_visible = True
 
     def hide_listening(self):
         """
-            Erase the ``Listening...`` indicator from stdout.
+        Erase the ``Listening...`` indicator from stdout.
 
-            Only acts when :attr:`is_listening_msg_visible` is ``True`` to avoid
-            unnecessary writes.  Overwrites the current line with spaces and resets
-            the flag.
+        **Usage example**::
 
-            **Usage example**::
-
-                stt = SpeechToText()
-                stt.show_listening()
-                stt.hide_listening()   # erases the "Listening..." line
+            stt = SpeechToText()
+            stt.hide_listening()
         """
         if self.is_listening_msg_visible:
-            print("\r" + " " * 20 + "\r", end="", flush=True)
+            print("\r" + " " * 30 + "\r", end="", flush=True)
             self.is_listening_msg_visible = False
+
+    def listen_user_turn(self, timeout_silence: float = 1.2, allow_keyboard: bool = True) -> str:
+        """
+        Capture a single conversational turn from the user via microphone or keyboard.
+
+        Streams recognized speech in real time to the terminal as the user speaks.
+        Returns the final transcribed utterance once end-of-speech silence is detected,
+        or returns typed input immediately if the user types on the keyboard.
+
+        :param timeout_silence: Duration of silence in seconds to detect end of speech.
+        :type timeout_silence: float
+        :param allow_keyboard: Whether to listen for non-blocking keyboard input.
+        :type allow_keyboard: bool
+        :return: Transcribed speech or typed user input.
+        :rtype: str
+
+        **Usage example**::
+
+            stt = SpeechToText()
+            text = stt.listen_user_turn(timeout_silence=1.2)
+            print(f"User said: {text}")
+        """
+        while not self.q.empty():
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+
+        self.rec.Reset()
+        print("\nYou (speak or type): ", end="", flush=True)
+
+        speech_started = False
+        accumulated_chunks: list[str] = []
+        last_speech_time = time.time()
+
+        try:
+            with sd.RawInputStream(
+                samplerate=16000,
+                blocksize=4000,
+                dtype="int16",
+                channels=1,
+                callback=self.callback,
+            ):
+                while True:
+                    if allow_keyboard:
+                        rlist, _, _ = select.select([sys.stdin], [], [], 0.03)
+                        if rlist:
+                            line = sys.stdin.readline()
+                            if line:
+                                text = line.strip()
+                                if text:
+                                    return text
+                                print("\rYou (speak or type): ", end="", flush=True)
+
+                    while not self.q.empty():
+                        data = self.q.get_nowait()
+                        if self.rec.AcceptWaveform(data):
+                            res = json.loads(self.rec.Result())
+                            chunk_text = res.get("text", "").strip()
+                            if chunk_text:
+                                speech_started = True
+                                last_speech_time = time.time()
+                                accumulated_chunks.append(chunk_text)
+                                current_disp = " ".join(accumulated_chunks)
+                                print(f"\rYou: {current_disp} \033[K", end="", flush=True)
+                        else:
+                            part_res = json.loads(self.rec.PartialResult())
+                            partial = part_res.get("partial", "").strip()
+                            if partial:
+                                speech_started = True
+                                last_speech_time = time.time()
+                                current_disp = " ".join(accumulated_chunks + [partial])
+                                print(f"\rYou: {current_disp} \033[K", end="", flush=True)
+
+                    if speech_started:
+                        if time.time() - last_speech_time >= timeout_silence:
+                            final_res = json.loads(self.rec.FinalResult())
+                            final_extra = final_res.get("text", "").strip()
+                            if final_extra:
+                                accumulated_chunks.append(final_extra)
+
+                            full_utterance = " ".join(accumulated_chunks).strip()
+                            if full_utterance:
+                                print(f"\rYou: {full_utterance}\033[K")
+                                return full_utterance
+
+                            speech_started = False
+                            accumulated_chunks = []
+                            print("\rYou (speak or type): \033[K", end="", flush=True)
+
+                    time.sleep(0.01)
+
+        except KeyboardInterrupt:
+            print("\nInput interrupted.")
+            return "exit"
+        except Exception as exc:
+            logger.error("Audio capture exception: %s", exc)
+            return input().strip()
 
     def start_listening(self):
         """
-            Start the blocking microphone capture and transcription loop.
+        Start the blocking microphone capture and transcription loop.
 
-            Opens a 16 kHz mono :class:`sounddevice.RawInputStream` and processes
-            audio chunks in a tight loop:
+        Processes audio chunks in a loop, streams live partial results to stdout,
+        and saves completed paragraphs to :attr:`json_path` after 3 seconds of silence.
 
-            1. If the recogniser accepts a complete waveform, the recognised text is
-            appended to :attr:`current_paragraph` and printed inline.
-            2. If only a partial result is available the silence timer is reset so
-            the paragraph is not prematurely flushed.
-            3. After 3 consecutive seconds without any speech the current paragraph
-            is saved via :meth:`save_transcription` and the indicator is shown
-            again.
+        :raises KeyboardInterrupt: Caught internally to perform a final save.
 
-            The loop exits cleanly on ``KeyboardInterrupt`` (Ctrl-C), performing a
-            final save before returning.
+        **Usage example**::
 
-            :raises KeyboardInterrupt: Caught internally; triggers a final
-                :meth:`save_transcription` call before the method returns.
-
-            **Usage example**::
-
-                stt = SpeechToText()
-                stt.start_listening()  # blocks; press Ctrl-C to stop
+            stt = SpeechToText()
+            stt.start_listening()
         """
         self.show_listening()
         self.last_speech_time = time.time()
@@ -245,57 +315,43 @@ class SpeechToText:
                 blocksize=8000,
                 dtype="int16",
                 channels=1,
-                callback=self.callback
+                callback=self.callback,
             ):
                 while True:
                     try:
                         data = self.q.get(timeout=0.1)
-                        # logger.debug(f'DATA - {data}')
 
                         if self.rec.AcceptWaveform(data):
-                            logger.debug('WAVEFORM ACCEPTED')
-
                             result = json.loads(self.rec.Result())
-                            text = result.get("text", "")
+                            text = result.get("text", "").strip()
                             if text:
-                                logger.debug(f'TEXT FOUND - {text}')
-
                                 self.is_user_speaking = True
                                 if hasattr(self, "interrupt"):
                                     self.interrupt()
 
                                 self.hide_listening()
                                 self.current_paragraph += text + " "
-                                print(text + " ", end="", flush=True)
+                                print(f"\r{self.current_paragraph.strip()} \033[K", end="", flush=True)
                                 self.last_speech_time = time.time()
                         else:
-                            logger.debug('WAVEFORM NOT ACCEPTED')
-
-                            partial = json.loads(self.rec.PartialResult()).get("partial", "")
-                            logger.debug(f'PARTIAL - {partial}')
-
+                            partial = json.loads(self.rec.PartialResult()).get("partial", "").strip()
                             if partial:
-                                logger.debug(f'PARTIAL TEXT FOUND - {partial}')
-
-                                if len(partial.strip()) > 2:
+                                if len(partial) > 2:
                                     self.is_user_speaking = True
                                     if hasattr(self, "interrupt"):
                                         self.interrupt()
 
                                 self.hide_listening()
+                                current_disp = (self.current_paragraph + partial).strip()
+                                print(f"\r{current_disp} \033[K", end="", flush=True)
                                 self.last_speech_time = time.time()
 
                     except queue.Empty:
-                        # logger.debug(f'QUEUE EMPTY')
                         pass
 
-                    # Check for 4 seconds of silence
                     if self.current_paragraph and (time.time() - self.last_speech_time > 3.0):
-                        logger.debug('SILENCE > 3s')
-
                         self.save_transcription()
-                        print()  # New line for the new paragraph
-
+                        print()
                         self.show_listening()
                         self.last_speech_time = time.time()
                         self.is_user_speaking = False
@@ -308,140 +364,168 @@ class SpeechToText:
 @dataclass
 class TextToSpeech:
     """
-        Offline text-to-speech synthesiser backed by Piper.
+    Offline text-to-speech synthesiser backed by Piper.
 
-        Loads a Piper ONNX voice model and exposes a single :meth:`speak` method
-        that synthesises audio into an in-memory WAV buffer, then plays it through
-        the default audio output via sounddevice.  Words are printed to stdout in
-        sync with the audio playback.
+    Loads a Piper ONNX voice model, synthesises speech into an in-memory WAV buffer,
+    plays audio through sounddevice, streams words synchronously to stdout, and optionally
+    updates a holographic visualizer with real audio RMS energy.
 
-        :cvar MODEL_PATH: Relative path (from this file's directory) to the Piper
-            ONNX voice model.
-        :type MODEL_PATH: str
-        :param voice: Loaded Piper voice used for synthesis.
-        :type voice: piper.voice.PiperVoice
+    :cvar MODEL_PATH: Relative path to the default Piper ONNX voice model.
+    :type MODEL_PATH: pathlib.Path
+    :param voice: Loaded Piper voice instance used for speech synthesis.
+    :type voice: piper.voice.PiperVoice
+    :param hologram: Optional hologram controller to pulse in sync with speech amplitude.
+    :type hologram: object | None
+
+    **Usage example**::
+
+        tts = TextToSpeech()
+        tts.speak("Hello, I am your voice assistant.")
+    """
+
+    MODEL_PATH: ClassVar[Path] = BASE_DIR / "model" / "piper" / "fr_FR-upmc-medium.onnx"
+    voice: PiperVoice = field(default_factory=lambda: PiperVoice.load(str(TextToSpeech.MODEL_PATH)))
+    hologram: object = None
+    _interrupt_speak: bool = field(default=False, init=False)
+
+    def __post_init__(self):
+        """
+        Cooperative ``__post_init__`` terminus for the MRO chain.
+        """
+
+    def interrupt(self):
+        """
+        Interrupt ongoing speech synthesis and audio playback immediately.
 
         **Usage example**::
 
             tts = TextToSpeech()
-            tts.speak("Hello, I am your voice assistant.")
-    """
-
-    # MODEL_PATH: ClassVar[str] = "model/piper/fr_FR-siwis-medium.onnx"
-    MODEL_PATH: ClassVar[str] = BASE_DIR / "model" / "piper" / "fr_FR-upmc-medium.onnx"
-    voice: PiperVoice = field(default_factory=lambda: PiperVoice.load(TextToSpeech.MODEL_PATH))
-
-    def __post_init__(self):
-        """
-            Cooperative ``__post_init__`` terminus for the MRO chain.
-
-            When :class:`SpeechToTextToSpeech` is instantiated Python traverses
-            the MRO calling ``__post_init__`` cooperatively.  This no-op
-            implementation ensures the chain ends cleanly without hitting
-            ``object``, which does not define ``__post_init__``.
-        """
-        # Terminus: do not call super().__post_init__() – object has no such method.
-
-    def interrupt(self):
-        """
-            Interrupt the current speech synthesis and playback.
-
-            **Usage example**::
-
-                tts.interrupt()
+            tts.interrupt()
         """
         self._interrupt_speak = True
-        import sounddevice as sd
-        sd.stop()
+        try:
+            sd.stop()
+        except Exception as exc:
+            logger.debug("Error stopping sounddevice stream: %s", exc)
 
-    def speak(self, text: str):
+    def speak(self, text: str, prefix: str = ""):
         """
-            Synthesise *text* and play the result through the audio output.
+        Synthesise *text*, play audio, and stream words synchronously to the terminal.
 
-            The method:
+        1. Filters thinking blocks (e.g. ``<think>...</think>``).
+        2. Synthesises the utterance to WAV using Piper.
+        3. Starts sounddevice playback.
+        4. Streams words to stdout proportional to duration and word lengths.
+        5. Computes audio RMS energy and pushes amplitude updates to the hologram.
 
-            1. Synthesises the full utterance into an in-memory WAV buffer using
-            :attr:`voice`.
-            2. Reads the WAV data with *soundfile* to obtain a float32 NumPy array.
-            3. Starts a daemon thread that prints each word to stdout at a pace
-            proportional to the audio duration.
-            4. Plays the audio synchronously with ``sd.play`` / ``sd.wait``.
+        :param text: Text to synthesise and speak.
+        :type text: str
+        :param prefix: Optional prefix to print before streaming words (e.g. ``"JARVIS: "``).
+        :type prefix: str
 
-            :param text: The text to synthesise and speak.  Must not be empty.
-            :type text: str
+        **Usage example**::
 
-            **Usage example**::
-
-                tts = TextToSpeech()
-                tts.speak("The quick brown fox jumps over the lazy dog.")
-                # Words are printed progressively while audio plays.
+            tts = TextToSpeech()
+            tts.speak("Bonjour Monsieur.", prefix="JARVIS: ")
         """
-        logger.debug(f'VOICE TYPE - {type(self.voice)}')
+        if not text or not text.strip():
+            return
+
+        clean_text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+        if not clean_text:
+            return
 
         self._interrupt_speak = False
 
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as wav_file:
-            self.voice.synthesize_wav(text, wav_file)
-        buf.seek(0)
-        data, sr = sf.read(buf, dtype="float32")
+        try:
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wav_file:
+                self.voice.synthesize_wav(clean_text, wav_file)
+            buf.seek(0)
+            data, sr = sf.read(buf, dtype="float32")
+        except Exception as err:
+            logger.error("TTS synthesis error: %s", err)
+            print(f"{prefix}{clean_text}")
+            return
 
-        words = text.split()
         duration = len(data) / sr
-        delay = duration / len(words)
+        words = clean_text.split()
+        if not words:
+            return
 
-        def stream_words():
-            for word in words:
-                if getattr(self, "_interrupt_speak", False):
+        weights = [len(w) + 1 for w in words]
+        total_weight = sum(weights) or 1
+        word_delays = [duration * w / total_weight for w in weights]
+
+        if self.hologram and hasattr(self.hologram, "set_speaking"):
+            self.hologram.set_speaking(True)
+
+        if prefix:
+            print(prefix, end="", flush=True)
+
+        try:
+            sd.play(data, sr)
+
+            fps = 40
+            frame_samples = max(1, int(sr / fps))
+            current_sample = 0
+
+            for i, word in enumerate(words):
+                if self._interrupt_speak:
                     break
-                print(word, end=" ", flush=True)
-                time.sleep(delay)
-            if not getattr(self, "_interrupt_speak", False):
-                print()
 
-        threading.Thread(target=stream_words, daemon=True).start()
-        sd.play(data, sr)
+                print(f"{word} ", end="", flush=True)
+                word_time = word_delays[i]
+                t_end = time.time() + word_time
 
-        # We wait manually to allow immediate break on interrupt without relying entirely on sd.wait()
-        while sd.get_stream() and sd.get_stream().active and not getattr(self, "_interrupt_speak", False):
-            time.sleep(0.05)
+                while time.time() < t_end and not self._interrupt_speak:
+                    chunk = data[current_sample:current_sample + frame_samples]
+                    if len(chunk) > 0 and self.hologram and hasattr(self.hologram, "push_amplitude"):
+                        rms = float(np.sqrt(np.mean(chunk ** 2)))
+                        self.hologram.push_amplitude(min(1.0, rms / 0.12))
+                    current_sample += frame_samples
+                    time.sleep(1.0 / fps)
 
-        sd.stop()
-        self._interrupt_speak = True
+            if not self._interrupt_speak:
+                while sd.get_stream() and sd.get_stream().active and not self._interrupt_speak:
+                    time.sleep(0.02)
+
+        except Exception as exc:
+            logger.error("Audio playback error: %s", exc)
+        finally:
+            try:
+                sd.stop()
+            except Exception:
+                pass
+            self._interrupt_speak = True
+            if self.hologram and hasattr(self.hologram, "set_speaking"):
+                self.hologram.set_speaking(False)
+            print()
 
 
 @dataclass
 class SpeechToTextToSpeech(SpeechToText, TextToSpeech):
     """
-        Combined speech-to-text and text-to-speech pipeline.
+    Combined speech-to-text and text-to-speech pipeline.
 
-        Inherits :class:`SpeechToText` for microphone capture / transcription and
-        :class:`TextToSpeech` for voice synthesis, making all capabilities
-        available on a single object.
+    Inherits :class:`SpeechToText` for microphone capture / transcription and
+    :class:`TextToSpeech` for voice synthesis, making all capabilities
+    available on a single object.
 
-        Python's MRO ensures that :meth:`~SpeechToText.__post_init__` from
-        :class:`SpeechToText` is called correctly when the dataclass is
-        instantiated.
+    **Usage example**::
 
-        **Usage example**::
-
-            agent = SpeechToTextToSpeech()
-
-            # Transcribe microphone input
-            agent.start_listening()
-
-            # Speak a response
-            agent.speak("Transcription complete.")
+        agent = SpeechToTextToSpeech()
+        agent.speak("Transcription complete.")
     """
 
     def setup(self):
         """
-            Continuously speak replicas and listen for interruptions.
+        Continuously speak replicas and listen for speech interruptions.
 
-            **Usage example**::
+        **Usage example**::
 
-                agent = SpeechToTextToSpeech()
-                agent.setup()
+            agent = SpeechToTextToSpeech()
+            agent.setup()
         """
         with open(BASE_DIR / "replic.json", "r", encoding="utf-8") as f:
             replics = json.load(f)
@@ -465,32 +549,25 @@ if __name__ == "__main__":
 
     from vosk import SetLogLevel
 
-    parser = argparse.ArgumentParser(description="Speech to Text")
+    parser = argparse.ArgumentParser(description="Speech to Text and Text to Speech")
     parser.add_argument("--prod", action="store_true", help="Run in production mode (disables logs)")
     args = parser.parse_args()
 
-    # Python logs configuration
     log_level = logging.WARNING if args.prod else logging.DEBUG
-    logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    logging.basicConfig(level=log_level, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
-    # Vosk C++ logs configuration
     if args.prod:
         SetLogLevel(-1)
 
-    from hologram import JarvisHologram, attach_to_tts
+    from speech2text2speech.hologram import JarvisHologram, attach_to_tts
 
     stts = SpeechToTextToSpeech()
-    # stts.start_listening()
 
     try:
         hologram = JarvisHologram()
         hologram.start()
-        attach_to_tts(hologram, stts)   # monkey-patch speak() automatiquement
+        attach_to_tts(hologram, stts)
     except Exception as e:
-        logger.critical(f'ERROR STARTING HOLOGRAM - {e}')
+        logger.critical("Error starting hologram: %s", e)
 
     stts.setup()
-
-    # stts.speak(
-    #     "Monsieur, j'ai analysé 14 372 scénarios possibles concernant votre décision actuelle. Dans 92,4 % des cas, votre plan aboutit à un succès remarquable. Dans les 7,6 % restants, il entraîne une explosion, un incident diplomatique international ou une conversation particulièrement désagréable avec Mademoiselle Bamporiki. Je me permets donc de recommander une approche légèrement plus prudente. Cela étant dit, l'expérience m'a démontré qu'ignorer mes recommandations constitue l'une de vos compétences les plus constantes. J'ai donc préparé les protocoles d'urgence, alerté les systèmes de secours, renforcé les défenses et commandé du café. Si vous tenez absolument à défier les lois de la physique, de la logique et du bon sens simultanément, je serai naturellement à vos côtés pour documenter l'événement et tenter d'en limiter les conséquences. Après tout, Monsieur, mon rôle n'est pas de vous empêcher de faire l'impossible, mais de m'assurer que vous surviviez suffisamment longtemps pour vous en attribuer le mérite." # noqa
-    # )

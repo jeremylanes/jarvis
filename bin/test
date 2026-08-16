@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -e
+
+# Go to the project root
+cd "$(dirname "$0")/.."
+
+export PYTHONPATH=src
+python3 -c "
+import sys
+from speech2text2speech.main import SpeechToText, TextToSpeech, SpeechToTextToSpeech
+from speech2text2speech.hologram import JarvisHologram, attach_to_tts
+from main import load_whisper_model, clean_llm_response
+
+print('Testing clean_llm_response...')
+raw = '<think>Internal thought</think>Bonjour Mr.'
+cleaned = clean_llm_response(raw)
+assert cleaned == 'Bonjour Mr.', f'Expected Bonjour Mr., got {cleaned}'
+print('clean_llm_response OK')
+
+print('Testing Whisper CPU loading...')
+whisper_model = load_whisper_model('base', device='cpu')
+assert whisper_model is not None, 'Whisper model failed to load'
+assert str(whisper_model.device) == 'cpu', f'Whisper device is not CPU: {whisper_model.device}'
+print('Whisper CPU loading OK')
+
+print('Testing TextToSpeech instantiation...')
+tts = TextToSpeech()
+assert tts.voice is not None
+print('TextToSpeech instantiation OK')
+
+print('Testing SpeechToText instantiation...')
+stt = SpeechToText()
+assert stt.rec is not None
+print('SpeechToText instantiation OK')
+
+print('Testing Hologram...')
+holo = JarvisHologram()
+holo.start()
+attach_to_tts(holo, tts)
+assert tts.hologram == holo
+holo.stop()
+print('Hologram lifecycle OK')
+
+print('ALL TESTS PASSED SUCCESSFULLY!')
+"

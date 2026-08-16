@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -e
+
+# Go to the project root
+cd "$(dirname "$0")/.."
+
+export PYTHONPATH=src
+exec python3 src/main.py "$@"

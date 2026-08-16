@@ -2,91 +2,91 @@
 JARVIS Assistant Main Module.
 
 This module sets up the JARVIS AI agent powered by LangChain and Ollama,
-integrated with an automatic speech recognition system (Whisper)
-and direct keyboard input support.
-
-Speech recognition records microphone audio until end-of-speech silence is
-detected, then transcribes the utterance with Whisper for accurate results.
+integrated with real-time offline speech recognition (Vosk streaming STT and Whisper CPU),
+offline voice synthesis (Piper TTS) synchronized with terminal output, and a dynamic
+Iron Man holographic HUD interface.
 
 **Usage example**::
 
     python src/main.py
 """
 
-import queue
-import select
-import sys
-import time
+import logging
+import re
 import warnings
 
 import numpy as np
-import sounddevice as sd
 import whisper
 from langchain.agents import create_agent  # noqa
 from langchain_core._api.beta_decorator import LangChainBetaWarning
 from langchain_ollama import ChatOllama  # noqa
 
-from tools import current_time  # noqa
+from speech2text2speech.hologram import JarvisHologram
+from speech2text2speech.main import SpeechToText, TextToSpeech
+from tools.main import current_time
 
 warnings.filterwarnings("ignore", category=LangChainBetaWarning)
+logger = logging.getLogger(__name__)
 
-# Whisper model size: "tiny" | "base" | "small" | "medium" | "large"
-# "small" is a good accuracy/latency trade-off for French offline STT.
+# Whisper configuration (strictly CPU to preserve GPU VRAM for Ollama)
 WHISPER_MODEL_NAME = "medium"
-SAMPLE_RATE = 16000
-BLOCK_SIZE = 2000  # 125 ms at 16 kHz — responsive VAD
-SILENCE_RMS_THRESHOLD = 0.012
-SILENCE_DURATION_S = 1.2
-MIN_SPEECH_DURATION_S = 0.35
-MAX_UTTERANCE_S = 30.0
+WHISPER_DEVICE = "cpu"
 
-# Global model cache
+# Global Whisper cache
 _whisper_model = None
 
 
-def load_whisper_model(model_name: str = WHISPER_MODEL_NAME):
+def load_whisper_model(
+    model_name: str = WHISPER_MODEL_NAME, device: str = WHISPER_DEVICE
+) -> whisper.Whisper | None:
     """
-    Load and cache the Whisper speech recognition model.
+    Load and cache the Whisper speech recognition model explicitly on CPU.
 
-    :param model_name: Whisper model size name (e.g. ``"small"``).
+    Running Whisper on CPU avoids consuming GPU VRAM on laptops with dedicated
+    graphics (such as NVIDIA RTX 5070 Mobile), keeping maximum VRAM available
+    for local LLM inference via Ollama.
+
+    :param model_name: Whisper model size name (e.g. ``"base"`` or ``"small"``).
     :type model_name: str
-    :return: Loaded Whisper model, or None if loading failed.
+    :param device: Target device for Whisper computation (defaults to ``"cpu"``).
+    :type device: str
+    :return: Loaded Whisper model instance, or None if loading failed.
     :rtype: whisper.Whisper | None
 
     **Usage example**::
 
-        model = load_whisper_model("small")
+        model = load_whisper_model("base", device="cpu")
     """
     global _whisper_model
     if _whisper_model is not None:
         return _whisper_model
 
     try:
-        print(f"Loading Whisper model ({model_name})...")
-        _whisper_model = whisper.load_model(model_name)
-        print("Whisper model loaded successfully.")
+        logger.info("Loading Whisper model (%s) on %s...", model_name, device)
+        _whisper_model = whisper.load_model(model_name, device=device)
+        logger.info("Whisper model loaded successfully on %s.", device)
         return _whisper_model
     except Exception as err:
-        print(f"Failed to load Whisper model: {err}")
+        logger.error("Failed to load Whisper model on %s: %s", device, err)
         return None
 
 
-def _rms_int16(audio_bytes: bytes) -> float:
-    """Return normalised RMS energy for an int16 mono PCM chunk."""
-    samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32)
-    if samples.size == 0:
-        return 0.0
-    return float(np.sqrt(np.mean(samples * samples)) / 32768.0)
-
-
-def _transcribe_utterance(model, audio_int16: np.ndarray) -> str:
+def transcribe_whisper(model: whisper.Whisper, audio_int16: np.ndarray) -> str:
     """
-    Transcribe a complete int16 mono utterance with Whisper (French).
+    Transcribe a mono int16 audio buffer with Whisper on CPU.
 
-    :param model: Loaded Whisper model.
-    :param audio_int16: Raw PCM samples as int16 numpy array.
-    :return: Recognised text, stripped.
+    :param model: Loaded Whisper model instance.
+    :type model: whisper.Whisper
+    :param audio_int16: Raw PCM samples as an int16 numpy array.
+    :type audio_int16: numpy.ndarray
+    :return: Stripped recognized French text.
     :rtype: str
+
+    **Usage example**::
+
+        model = load_whisper_model("base", device="cpu")
+        if model:
+            text = transcribe_whisper(model, audio_samples)
     """
     if audio_int16.size == 0:
         return ""
@@ -105,108 +105,56 @@ def _transcribe_utterance(model, audio_int16: np.ndarray) -> str:
     return (result.get("text") or "").strip()
 
 
-def get_user_input_stream() -> str:
+def clean_llm_response(text: str) -> str:
     """
-    Capture user input via microphone (Whisper) or direct keyboard entry.
+    Clean the LLM output by removing reasoning tags and trailing whitespace.
 
-    Records audio until speech followed by silence is detected, then runs a
-    single Whisper transcription on the full utterance. Keyboard Enter still
-    returns typed text immediately.
+    Models like Qwen/DeepSeek may emit internal thoughts inside ``<think>...</think>``.
+    This function removes such blocks to ensure JARVIS only speaks the clean final response.
 
-    :return: Transcribed speech or typed keyboard input from the user.
+    :param text: Raw text from the LLM.
+    :type text: str
+    :return: Cleaned response text.
     :rtype: str
 
     **Usage example**::
 
-        text = get_user_input_stream()
-        print(f"Captured input: {text}")
+        clean = clean_llm_response("<think>Computing</think>At your service, Mr.")
     """
-    model = load_whisper_model()
-    if model is None:
-        return input("You: ").strip()
+    if not text:
+        return ""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    return cleaned
 
-    audio_queue: queue.Queue[bytes] = queue.Queue()
 
-    def audio_callback(indata, frames, time_info, status):
-        """Enqueue raw microphone chunks from sounddevice."""
-        if status:
-            print(f"Audio stream status: {status}", file=sys.stderr)
-        audio_queue.put(bytes(indata))
+def get_user_input_stream(stt_instance: SpeechToText | None = None) -> str:
+    """
+    Capture user input via real-time streaming speech recognition or keyboard entry.
 
-    print("\nYou (speak or type): ", end="", flush=True)
+    If a :class:`SpeechToText` instance is available, microphone audio is decoded
+    incrementally and streamed live to the terminal as words are spoken.
+    Otherwise, standard keyboard input is requested.
 
-    chunks: list[bytes] = []
-    speech_started = False
-    speech_started_at: float | None = None
-    last_voice_at: float | None = None
-    showing_activity = False
+    :param stt_instance: Initialised SpeechToText recogniser.
+    :type stt_instance: SpeechToText | None
+    :return: Transcribed speech or typed text.
+    :rtype: str
+
+    **Usage example**::
+
+        stt = SpeechToText()
+        user_input = get_user_input_stream(stt)
+    """
+    if stt_instance is not None:
+        try:
+            return stt_instance.listen_user_turn(timeout_silence=1.2, allow_keyboard=True)
+        except Exception as err:
+            logger.error("Error during streaming STT: %s", err)
 
     try:
-        with sd.RawInputStream(
-            samplerate=SAMPLE_RATE,
-            blocksize=BLOCK_SIZE,
-            dtype="int16",
-            channels=1,
-            callback=audio_callback,
-        ):
-            while True:
-                # Check for keyboard input non-blocking
-                rlist, _, _ = select.select([sys.stdin], [], [], 0.05)
-                if rlist:
-                    line = sys.stdin.readline()
-                    if line:
-                        if showing_activity:
-                            print()
-                        return line.strip()
-
-                while not audio_queue.empty():
-                    data = audio_queue.get_nowait()
-                    energy = _rms_int16(data)
-                    now = time.monotonic()
-
-                    if energy >= SILENCE_RMS_THRESHOLD:
-                        if not speech_started:
-                            speech_started = True
-                            speech_started_at = now
-                            chunks = []
-                        chunks.append(data)
-                        last_voice_at = now
-                        print("\rYou: ... ", end="", flush=True)
-                        showing_activity = True
-                    elif speech_started:
-                        chunks.append(data)
-
-                        speech_len = now - (speech_started_at or now)
-                        silent_for = now - (last_voice_at or now)
-                        too_long = speech_len >= MAX_UTTERANCE_S
-                        ended = (
-                            silent_for >= SILENCE_DURATION_S
-                            and speech_len >= MIN_SPEECH_DURATION_S
-                        )
-
-                        if ended or too_long:
-                            print("\rYou: (transcribing...) ", end="", flush=True)
-                            audio = np.frombuffer(b"".join(chunks), dtype=np.int16)
-                            text = _transcribe_utterance(model, audio)
-
-                            chunks = []
-                            speech_started = False
-                            speech_started_at = None
-                            last_voice_at = None
-                            showing_activity = False
-
-                            if text:
-                                print(f"\rYou: {text}")
-                                return text
-
-                            print("\rYou (speak or type): ", end="", flush=True)
-
-    except KeyboardInterrupt:
-        print("\nInput interrupted.")
+        return input("\nYou (speak or type): ").strip()
+    except (KeyboardInterrupt, EOFError):
         return "exit"
-    except Exception as e:
-        print(f"\nAudio capture error: {e}")
-        return input().strip()
 
 
 # LLM & Agent Setup
@@ -219,7 +167,7 @@ agent = create_agent(
     model=llm,
     tools=[current_time],
     system_prompt=(
-       """
+        """
             You are JARVIS, a highly advanced personal operating system created by Jeremy LANE.
 
             Your role is to assist your user with the efficiency, precision, elegance, and personality of JARVIS from Iron Man.  # noqa
@@ -311,7 +259,7 @@ agent = create_agent(
             - Slightly witty when appropriate.
 
             Address the user as "Mr" naturally, but avoid repeating it in every sentence.
-       """
+        """
     ),
 )
 
@@ -320,32 +268,85 @@ def main() -> None:
     """
     Main loop for running the JARVIS voice & text interactive assistant.
 
-    Repeatedly captures user input (speech or keyboard text) and streams
-    the agent's response to the console until 'exit' or 'quit' is received.
+    Initialises the hologram overlay, speech-to-text listener, and text-to-speech engine.
+    Continuously streams user input, queries the LangChain agent, and streams synthesized
+    audio and console output synchronously.
 
     **Usage example**::
 
         if __name__ == "__main__":
             main()
     """
-    while True:
-        user_input = get_user_input_stream()
-        if not user_input:
-            continue
+    # 1. Initialize Hologram
+    hologram = None
+    try:
+        hologram = JarvisHologram()
+        hologram.start()
+        logger.info("Jarvis Hologram HUD initialized successfully.")
+    except Exception as err:
+        logger.warning("Hologram HUD initialization skipped: %s", err)
 
-        if user_input.lower() in {"exit", "quit"}:
-            print("Shutting down JARVIS. Goodbye, Mr.")
-            break
+    # 2. Initialize Text-to-Speech
+    tts = None
+    try:
+        tts = TextToSpeech(hologram=hologram)
+        logger.info("Piper TTS engine initialized successfully.")
+    except Exception as err:
+        logger.error("Failed to initialize TTS engine: %s", err)
 
-        stream = agent.stream_events(
-            {"messages": [{"role": "user", "content": user_input}]}, version="v3"
-        )
+    # 3. Initialize Speech-to-Text
+    stt = None
+    try:
+        stt = SpeechToText()
+        logger.info("Streaming STT engine initialized successfully.")
+    except Exception as err:
+        logger.error("Failed to initialize streaming STT engine: %s", err)
 
-        print("JARVIS: ", end="", flush=True)
-        for message in stream.messages:
-            for delta in message.text:
-                print(delta, end="", flush=True)
-        print()
+    print("=" * 60)
+    print("  J . A . R . V . I . S .   O n l i n e")
+    print("=" * 60)
+
+    try:
+        while True:
+            user_input = get_user_input_stream(stt)
+            if not user_input or not user_input.strip():
+                continue
+
+            if user_input.lower().strip() in {"exit", "quit", "arret", "stop"}:
+                farewell = "Shutting down JARVIS. Goodbye, Mr."
+                if tts:
+                    tts.speak(farewell, prefix="JARVIS: ")
+                else:
+                    print(f"JARVIS: {farewell}")
+                break
+
+            try:
+                response = agent.invoke(
+                    {"messages": [{"role": "user", "content": user_input}]}
+                )
+                raw_answer = response["messages"][-1].content
+                answer = clean_llm_response(raw_answer)
+            except Exception as err:
+                logger.error("Agent execution error: %s", err)
+                answer = "I encountered an internal error while processing your request, Mr."
+
+            if not answer:
+                answer = "Indeed, Mr."
+
+            if tts:
+                tts.speak(answer, prefix="JARVIS: ")
+            else:
+                print(f"JARVIS: {answer}")
+
+    except KeyboardInterrupt:
+        print("\nJARVIS session interrupted.")
+    finally:
+        if hologram:
+            try:
+                hologram.stop()
+            except Exception as err:
+                logger.debug("Error stopping hologram: %s", err)
+        print("JARVIS offline.")
 
 
 if __name__ == "__main__":

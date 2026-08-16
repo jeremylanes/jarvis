@@ -23,17 +23,12 @@
         hologram.stop()
 """
 
-import io
 import math
 import random
 import threading
 import time
-import wave
 from dataclasses import dataclass, field
 
-import numpy as np
-import sounddevice as sd
-import soundfile as sf
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (QBrush, QColor, QFont, QPainter, QPainterPath, QPen,
                            QRadialGradient, QScreen)
@@ -259,8 +254,12 @@ class JarvisWidget(QWidget):
 
                 widget._on_close()
         """
-        self._timer.stop()
+        if hasattr(self, "_timer") and self._timer.isActive():
+            self._timer.stop()
         self.close()
+        app = QApplication.instance()
+        if app:
+            app.quit()
 
     def mousePressEvent(self, event):
         """
@@ -558,170 +557,179 @@ class JarvisWidget(QWidget):
         p.end()
 
 
+def _run_hologram_process(speaking_val, amp_val, stop_evt, ready_evt):
+    """
+    Subprocess entry point to run PySide6 QApplication in complete process isolation.
+
+    :param speaking_val: Shared multiprocessing boolean value for speaking state.
+    :type speaking_val: multiprocessing.Value
+    :param amp_val: Shared multiprocessing double value for audio RMS amplitude.
+    :type amp_val: multiprocessing.Value
+    :param stop_evt: Event signaling process termination.
+    :type stop_evt: multiprocessing.Event
+    :param ready_evt: Event signaling successful Qt widget initialization.
+    :type ready_evt: multiprocessing.Event
+
+    **Usage example**::
+
+        # Executed automatically by JarvisHologram.start()
+    """
+    import os
+    import sys
+    os.environ["QT_QPA_PLATFORM"] = "xcb"
+    app = QApplication(sys.argv)
+    widget = JarvisWidget()
+    widget.show()
+    ready_evt.set()
+
+    timer = QTimer()
+
+    def _sync():
+        if stop_evt.is_set():
+            timer.stop()
+            widget.close()
+            app.quit()
+            return
+        widget.set_speaking(bool(speaking_val.value))
+        widget.push_amplitude(float(amp_val.value))
+
+    timer.timeout.connect(_sync)
+    timer.start(25)
+    app.exec()
+
+
 # ── Controller ─────────────────────────────────────────────────────────────────
 @dataclass
 class JarvisHologram:
     """
-        Controller managing the JarvisWidget life cycle.
+    Controller managing the JarvisWidget life cycle in an isolated process.
 
-        Launches the Qt event loop in a background thread and delegates
-        speaking states and sound amplitudes to the widget.
+    Launches the Qt event loop in a dedicated background process and communicates
+    speaking states and sound amplitudes via shared memory primitives.
 
-        :param _widget: Underlying Qt Widget instance.
-        :type _widget: JarvisWidget
-        :param _app: PySide6 application singleton.
-        :type _app: PySide6.QtWidgets.QApplication
-        :param _thread: Background execution thread.
-        :type _thread: threading.Thread
-        :param _ready: Threading sync barrier.
-        :type _ready: threading.Event
+    :param _ctx: Multiprocessing context.
+    :type _ctx: multiprocessing.context.BaseContext
+    :param _speaking_val: Shared boolean value for speaking status.
+    :type _speaking_val: multiprocessing.Value
+    :param _amp_val: Shared float value for RMS amplitude.
+    :type _amp_val: multiprocessing.Value
+    :param _stop_evt: Event to trigger clean shutdown.
+    :type _stop_evt: multiprocessing.Event
+    :param _ready_evt: Event signaling the widget is visible and ready.
+    :type _ready_evt: multiprocessing.Event
+    :param _process: Dedicated subprocess handle.
+    :type _process: multiprocessing.Process
+
+    **Usage example**::
+
+        h = JarvisHologram()
+        h.start()
+        h.set_speaking(True)
+        h.push_amplitude(0.5)
+        h.stop()
+    """
+
+    _ctx: object = field(default=None, init=False)
+    _speaking_val: object = field(default=None, init=False)
+    _amp_val: object = field(default=None, init=False)
+    _stop_evt: object = field(default=None, init=False)
+    _ready_evt: object = field(default=None, init=False)
+    _process: object = field(default=None, init=False)
+
+    def __post_init__(self):
+        """
+        Setup multiprocessing synchronization structures.
+
+        **Usage example**::
+
+            h = JarvisHologram()
+        """
+        import multiprocessing as mp
+        self._ctx = mp.get_context("spawn")
+        self._speaking_val = self._ctx.Value("b", False)
+        self._amp_val = self._ctx.Value("d", 0.0)
+        self._stop_evt = self._ctx.Event()
+        self._ready_evt = self._ctx.Event()
+
+    def start(self):
+        """
+        Start background process and wait for widget readiness.
 
         **Usage example**::
 
             h = JarvisHologram()
             h.start()
-    """
-
-    _widget: object = field(default=None, init=False)
-    _app: object = field(default=None, init=False)
-    _thread: object = field(default=None, init=False)
-    _ready: object = field(default=None, init=False)
-
-    def __post_init__(self):
         """
-            Setup thread synchronization structures.
-
-            **Usage example**::
-
-                # Implicitly called
-                h = JarvisHologram()
-        """
-        self._ready = threading.Event()
-
-    def start(self):
-        """
-            Start background thread and wait for widget readiness.
-
-            **Usage example**::
-
-                h.start()
-        """
-        self._thread = threading.Thread(target=self._run_qt, daemon=True)
-        self._thread.start()
-        self._ready.wait(timeout=5.0)
+        self._process = self._ctx.Process(
+            target=_run_hologram_process,
+            args=(self._speaking_val, self._amp_val, self._stop_evt, self._ready_evt),
+            daemon=True,
+        )
+        self._process.start()
+        self._ready_evt.wait(timeout=5.0)
 
     def stop(self):
         """
-            Safely close widget and terminate application.
+        Safely close widget and terminate application process.
 
-            **Usage example**::
+        **Usage example**::
 
-                h.stop()
+            h = JarvisHologram()
+            h.stop()
         """
-        if self._widget:
-            self._widget.request_close()
+        if self._stop_evt:
+            self._stop_evt.set()
+        if self._process and self._process.is_alive():
+            self._process.join(timeout=1.5)
+            if self._process.is_alive():
+                self._process.terminate()
 
     def set_speaking(self, v: bool):
         """
-            Proxy speaking state update to the widget.
+        Proxy speaking state update to the widget process.
 
-            :param v: True if speaking.
-            :type v: bool
+        :param v: True if speaking.
+        :type v: bool
 
-            **Usage example**::
+        **Usage example**::
 
-                h.set_speaking(True)
+            h.set_speaking(True)
         """
-        if self._widget:
-            self._widget.set_speaking(v)
+        if self._speaking_val:
+            self._speaking_val.value = bool(v)
 
     def push_amplitude(self, rms: float):
         """
-            Proxy audio amplitude updates to the widget.
+        Proxy audio amplitude updates to the widget process.
 
-            :param rms: Root Mean Square value.
-            :type rms: float
+        :param rms: Root Mean Square value.
+        :type rms: float
 
-            **Usage example**::
+        **Usage example**::
 
-                h.push_amplitude(0.25)
+            h.push_amplitude(0.25)
         """
-        if self._widget:
-            self._widget.push_amplitude(rms)
-
-    def _run_qt(self):
-        """
-            Start Qt Application loop in the background.
-
-            **Usage example**::
-
-                # Executed in daemon thread
-                h._run_qt()
-        """
-        import os
-        import sys
-        os.environ["QT_QPA_PLATFORM"] = "xcb"
-        self._app = QApplication.instance() or QApplication(sys.argv)
-        self._widget = JarvisWidget()
-        self._widget.show()
-        self._ready.set()
-        self._app.exec()
+        if self._amp_val:
+            self._amp_val.value = float(rms)
 
 
 # ── TTS Integration ────────────────────────────────────────────────────────────
 def attach_to_tts(hologram: JarvisHologram, tts_instance):
     """
-        Monkey-patch TextToSpeech speak loop to sync with hologram.
+    Attach a JarvisHologram instance to a TextToSpeech pipeline.
 
-        :param hologram: The target controller.
-        :type hologram: JarvisHologram
-        :param tts_instance: TextToSpeech pipeline instance.
-        :type tts_instance: TextToSpeech
+    :param hologram: The target controller.
+    :type hologram: JarvisHologram
+    :param tts_instance: TextToSpeech pipeline instance.
+    :type tts_instance: TextToSpeech
 
-        **Usage example**::
+    **Usage example**::
 
-            attach_to_tts(hologram, tts)
+        hologram = JarvisHologram()
+        hologram.start()
+        attach_to_tts(hologram, tts)
     """
-    def _patched_speak(text: str):
-        tts_instance._interrupt_speak = False
-        hologram.set_speaking(True)
-        try:
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wf:
-                tts_instance.voice.synthesize_wav(text, wf)
-            buf.seek(0)
-            data, sr = sf.read(buf, dtype="float32")
-
-            block = max(1, int(sr / FPS))
-            words = text.split()
-            duration = len(data) / sr
-            delay = duration / max(len(words), 1)
-
-            def _words():
-                for w in words:
-                    if getattr(tts_instance, "_interrupt_speak", False):
-                        break
-                    print(w, end=" ", flush=True)
-                    time.sleep(delay)
-                if not getattr(tts_instance, "_interrupt_speak", False):
-                    print()
-            threading.Thread(target=_words, daemon=True).start()
-
-            sd.play(data, sr)
-            idx = 0
-            while idx < len(data) and not getattr(tts_instance, "_interrupt_speak", False):
-                chunk = data[idx:idx + block]
-                if len(chunk):
-                    rms = float(np.sqrt(np.mean(chunk ** 2)))
-                    hologram.push_amplitude(min(1.0, rms / 0.12))
-                idx += block
-                time.sleep(1.0 / FPS)
-            sd.stop()
-            tts_instance._interrupt_speak = True
-        finally:
-            hologram.set_speaking(False)
-
-    tts_instance.speak = _patched_speak
+    tts_instance.hologram = hologram
 
 
 # ── Demo ───────────────────────────────────────────────────────────────────────
