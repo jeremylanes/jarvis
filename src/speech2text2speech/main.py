@@ -915,6 +915,20 @@ class JarvisActionVoiceCallback(BaseCallbackHandler):
             else:
                 message = "Lancement de l'application demandée, Monsieur."
 
+        elif tool_name == "get_tech_news":
+            topic = inputs.get("topic") or ""
+            if topic:
+                message = f"Recherche des dernières actualités technologiques pour {topic}, Monsieur."
+            else:
+                message = "Analyse des flux d'actualités technologiques et de votre stack, Monsieur."
+
+        elif tool_name == "get_world_news":
+            region = inputs.get("region_or_topic") or ""
+            if region:
+                message = f"Consultation des dernières dépêches pour {region}, Monsieur."
+            else:
+                message = "Revue des actualités mondiales et géopolitiques, Monsieur."
+
         if message:
             if message == self._last_spoken_message:
                 return

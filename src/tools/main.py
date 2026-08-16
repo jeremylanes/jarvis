@@ -20,7 +20,9 @@ import math
 import os
 import subprocess
 import unicodedata
+import urllib.parse
 import webbrowser
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +32,57 @@ from langchain_core.tools import tool
 
 logger = logging.getLogger(__name__)
 NOTES_FILE = Path.home() / ".jarvis_notes.json"
+
+
+def _fetch_rss_news(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """
+    Fetch recent news articles from Google News RSS feed for a search query.
+
+    :param query: News search term or keyword group.
+    :type query: str
+    :param limit: Maximum number of articles to retrieve (defaults to 5).
+    :type limit: int
+    :return: List of article dictionaries with title, publication date, source, and link.
+    :rtype: list[dict[str, str]]
+
+    **Usage example**::
+
+        from tools.main import _fetch_rss_news
+
+        articles = _fetch_rss_news("Python release", limit=3)
+    """
+    encoded_query = urllib.parse.quote_plus(query)
+    url = f"https://news.google.com/rss/search?q={encoded_query}+when:7d&hl=fr&gl=FR&ceid=FR:fr"
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=6)
+        if resp.status_code != 200:
+            logger.warning("RSS request failed with status %d", resp.status_code)
+            return []
+
+        root = ET.fromstring(resp.content)
+        items = root.findall(".//item")
+        articles: list[dict[str, str]] = []
+        for item in items[:limit]:
+            title_node = item.find("title")
+            title = title_node.text if title_node is not None and title_node.text else "Sans titre"
+            pub_date_node = item.find("pubDate")
+            pub_date = pub_date_node.text if pub_date_node is not None and pub_date_node.text else ""
+            source_node = item.find("source")
+            source = source_node.text if source_node is not None and source_node.text else ""
+            link_node = item.find("link")
+            link = link_node.text if link_node is not None and link_node.text else ""
+
+            articles.append({
+                "title": title,
+                "date": pub_date,
+                "source": source,
+                "link": link,
+            })
+        return articles
+    except Exception as err:
+        logger.error("Error fetching news RSS: %s", err)
+        return []
 
 
 def _normalize_text(text: str) -> str:
@@ -518,6 +571,92 @@ def play_media(file_path: str, player: str = "vlc") -> str:
         return f"Error launching {player_cmd} for '{target.name}': {err}"
 
 
+@tool
+def get_tech_news(topic: str = "", limit: int = 5) -> str:
+    """
+    Retrieve the latest real-time tech news and updates relevant to developer stacks.
+
+    Covers Linux, Docker, Python, Django, Alpine.js, TailwindCSS, django-coton,
+    Traefik, and DevOps ecosystem updates based on recent dates.
+
+    :param topic: Specific tech subject or framework (e.g. ``"Django"``, ``"Docker"``, ``"Python"``, ``"Linux"``).
+    :type topic: str
+    :param limit: Number of top news items to return (defaults to 5).
+    :type limit: int
+    :return: Formatted list of recent tech articles with sources and publication dates.
+    :rtype: str
+
+    **Usage example**::
+
+        from tools.main import get_tech_news
+
+        news = get_tech_news.invoke({"topic": "Django", "limit": 3})
+        print(news)
+    """
+    topic_clean = topic.strip()
+    default_stack = (
+        '"Python software" OR "Django framework" OR "Docker" OR "Linux" OR '
+        '"Tailwind CSS" OR "Alpine.js" OR "Traefik" OR "django-coton"'
+    )
+    query = f"{topic_clean} ({default_stack})" if topic_clean else default_stack
+
+    articles = _fetch_rss_news(query, limit=limit)
+    if not articles:
+        return f"Aucune actualité technologique récente trouvée pour '{topic_clean or 'votre stack'}', Monsieur."
+
+    header = f"Actualités technologiques récentes ({len(articles)} dépêches) :\n"
+    lines = []
+    for i, a in enumerate(articles, 1):
+        src = f" ({a['source']})" if a["source"] else ""
+        date_str = f" - {a['date'][:16]}" if a["date"] else ""
+        lines.append(f"{i}. {a['title']}{src}{date_str}")
+
+    return header + "\n".join(lines)
+
+
+@tool
+def get_world_news(region_or_topic: str = "", limit: int = 5) -> str:
+    """
+    Retrieve the latest real-time world, geopolitical, economic, and cultural news.
+
+    Covers regions such as Congo (DRC), Burundi, Western Europe, the US, and China,
+    as well as global politics, economics, and international affairs.
+
+    :param region_or_topic: Target country, region, or subject
+        (e.g. ``"Congo"``, ``"Burundi"``, ``"Chine"``, ``"USA"``, ``"économie"``).
+    :type region_or_topic: str
+    :param limit: Number of top news items to return (defaults to 5).
+    :type limit: int
+    :return: Formatted list of recent world news dispatches with sources and dates.
+    :rtype: str
+
+    **Usage example**::
+
+        from tools.main import get_world_news
+
+        world_news = get_world_news.invoke({"region_or_topic": "Congo", "limit": 3})
+        print(world_news)
+    """
+    target = region_or_topic.strip()
+    if target:
+        query = target
+    else:
+        query = "Congo OR RDC OR Burundi OR économie OR politique internationale OR Chine OR USA"
+
+    articles = _fetch_rss_news(query, limit=limit)
+    if not articles:
+        return f"Aucune actualité internationale récente trouvée pour '{target or 'le monde'}', Monsieur."
+
+    header = f"Actualités internationales récentes ({len(articles)} dépêches) :\n"
+    lines = []
+    for i, a in enumerate(articles, 1):
+        src = f" ({a['source']})" if a["source"] else ""
+        date_str = f" - {a['date'][:16]}" if a["date"] else ""
+        lines.append(f"{i}. {a['title']}{src}{date_str}")
+
+    return header + "\n".join(lines)
+
+
 ALL_TOOLS = [
     current_time,
     system_metrics,
@@ -529,4 +668,6 @@ ALL_TOOLS = [
     list_directory,
     read_file,
     play_media,
+    get_tech_news,
+    get_world_news,
 ]

@@ -28,6 +28,8 @@ from tools import (
     list_directory,
     read_file,
     play_media,
+    get_tech_news,
+    get_world_news,
 )
 from main import clean_llm_response
 
@@ -38,7 +40,7 @@ assert cleaned == 'Bonjour Mr.', f'Expected Bonjour Mr., got {cleaned}'
 print('clean_llm_response OK')
 
 print('Testing Tools package...')
-assert len(ALL_TOOLS) == 10, f'Expected 10 tools, got {len(ALL_TOOLS)}'
+assert len(ALL_TOOLS) == 12, f'Expected 12 tools, got {len(ALL_TOOLS)}'
 
 time_res = current_time.invoke({})
 assert 'ISO:' in time_res
@@ -72,6 +74,14 @@ read_res = read_file.invoke({'file_path': 'README.md', 'max_lines': 5})
 assert 'J.A.R.V.I.S.' in read_res
 print('Tool read_file OK')
 
+tech_news_res = get_tech_news.invoke({'topic': 'Django', 'limit': 2})
+assert 'Actualités technologiques' in tech_news_res or 'Aucune actualité' in tech_news_res
+print('Tool get_tech_news OK')
+
+world_news_res = get_world_news.invoke({'region_or_topic': 'Congo', 'limit': 2})
+assert 'Actualités internationales' in world_news_res or 'Aucune actualité' in world_news_res
+print('Tool get_world_news OK')
+
 print('Testing JarvisActionVoiceCallback...')
 cb = JarvisActionVoiceCallback()
 cb.on_tool_start({'name': 'search_files'}, {'query': 'Pirates', 'search_directory': 'Videos'})
@@ -80,6 +90,8 @@ assert cb._last_spoken_tool == 'search_files'
 cb.on_tool_start({'name': 'search_files'}, {'query': 'Pirates 2', 'search_directory': 'Videos'})
 cb.on_tool_start({'name': 'play_media'}, {'file_path': '/path/to/movie.mkv', 'player': 'vlc'})
 assert cb._last_spoken_tool == 'play_media'
+cb.on_tool_start({'name': 'get_tech_news'}, {'topic': 'Python'})
+assert cb._last_spoken_tool == 'get_tech_news'
 cb.reset()
 assert cb._last_spoken_tool is None
 print('JarvisActionVoiceCallback OK')
