@@ -59,6 +59,7 @@ import numpy as np
 import sounddevice as sd
 import soundfile as sf
 import whisper
+from langchain_core.callbacks import BaseCallbackHandler
 from piper.voice import PiperVoice
 from vosk import KaldiRecognizer, Model
 
@@ -784,6 +785,122 @@ class SpeechToTextToSpeech(SpeechToText, TextToSpeech):
                 time.sleep(1)
         except KeyboardInterrupt:
             print("\nStopping setup...")
+
+
+class JarvisActionVoiceCallback(BaseCallbackHandler):
+    """
+    LangChain Callback handler that announces tool execution steps verbally via JARVIS TTS.
+
+    Produces real-time, context-aware French spoken status updates as JARVIS performs actions.
+
+    :param voice_engine: Optional SpeechToTextToSpeech instance used to speak aloud.
+    :type voice_engine: object | None
+
+    **Usage example**::
+
+        from speech2text2speech.main import JarvisActionVoiceCallback, SpeechToTextToSpeech
+
+        voice_engine = SpeechToTextToSpeech.create()
+        cb = JarvisActionVoiceCallback(voice_engine=voice_engine)
+    """
+
+    def __init__(self, voice_engine: object | None = None):
+        super().__init__()
+        self.voice_engine = voice_engine
+
+    def on_tool_start(self, serialized: dict, input_str: str | dict, **kwargs) -> None:
+        """
+        Triggered when an agent tool is invoked to provide immediate verbal feedback.
+
+        :param serialized: Tool serialization dictionary containing the tool name.
+        :type serialized: dict
+        :param input_str: Arguments passed to the tool as a dict or JSON string.
+        :type input_str: str | dict
+
+        **Usage example**::
+
+            cb = JarvisActionVoiceCallback()
+            cb.on_tool_start({"name": "search_files"}, {"query": "Pirates"})
+        """
+        tool_name = serialized.get("name") or serialized.get("id") or ""
+
+        inputs: dict = {}
+        if isinstance(input_str, dict):
+            inputs = input_str
+        elif isinstance(input_str, str):
+            try:
+                inputs = json.loads(input_str)
+            except Exception:
+                inputs = {"raw": input_str}
+
+        message = ""
+        if tool_name == "search_files":
+            query = inputs.get("query") or ""
+            target_dir = inputs.get("search_directory") or ""
+            if query and target_dir:
+                message = f"Recherche de {query} dans le dossier {target_dir}, Monsieur."
+            elif query:
+                message = f"Recherche des fichiers pour {query}, Monsieur."
+            else:
+                message = "Recherche des fichiers en cours, Monsieur."
+
+        elif tool_name == "play_media":
+            file_path = inputs.get("file_path") or ""
+            player = inputs.get("player") or "VLC"
+            filename = Path(file_path).name if file_path else ""
+            if filename:
+                message = f"Lancement de {filename} avec {player}, Monsieur."
+            else:
+                message = f"Lancement de la lecture avec {player}, Monsieur."
+
+        elif tool_name == "list_directory":
+            dir_path = inputs.get("directory_path") or ""
+            if dir_path:
+                message = f"Exploration du dossier {dir_path}, Monsieur."
+            else:
+                message = "Exploration du dossier en cours, Monsieur."
+
+        elif tool_name == "read_file":
+            file_path = inputs.get("file_path") or ""
+            filename = Path(file_path).name if file_path else ""
+            if filename:
+                message = f"Lecture du fichier {filename}, Monsieur."
+            else:
+                message = "Lecture du fichier en cours, Monsieur."
+
+        elif tool_name == "calculate":
+            message = "Calcul en cours, Monsieur."
+
+        elif tool_name == "system_metrics":
+            message = "Analyse des paramètres système, Monsieur."
+
+        elif tool_name == "get_weather":
+            city = inputs.get("city") or "Paris"
+            message = f"Consultation de la météo pour {city}, Monsieur."
+
+        elif tool_name == "manage_notes":
+            action = inputs.get("action") or ""
+            if action == "add":
+                message = "Enregistrement de la note, Monsieur."
+            elif action == "list":
+                message = "Récupération de vos notes, Monsieur."
+            elif action == "clear":
+                message = "Suppression des notes, Monsieur."
+            else:
+                message = "Gestion des notes en cours, Monsieur."
+
+        elif tool_name == "open_app_or_url":
+            target = inputs.get("target") or ""
+            if target:
+                message = f"Ouverture de {target}, Monsieur."
+            else:
+                message = "Lancement de l'application, Monsieur."
+
+        if message:
+            if self.voice_engine and hasattr(self.voice_engine, "speak"):
+                self.voice_engine.speak(message, prefix="JARVIS: ")
+            else:
+                print(f"JARVIS: {message}")
 
 
 if __name__ == "__main__":

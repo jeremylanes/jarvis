@@ -18,7 +18,8 @@ from langchain.agents import create_agent  # noqa
 from langchain_core._api.beta_decorator import LangChainBetaWarning
 from langchain_ollama import ChatOllama  # noqa
 
-from speech2text2speech import JarvisHologram, SpeechToTextToSpeech
+from speech2text2speech import (JarvisActionVoiceCallback, JarvisHologram,
+                                SpeechToTextToSpeech)
 from tools import ALL_TOOLS
 
 warnings.filterwarnings("ignore", category=LangChainBetaWarning)
@@ -195,6 +196,8 @@ def main() -> None:
     print("  J . A . R . V . I . S .   O n l i n e")
     print("=" * 60)
 
+    action_callback = JarvisActionVoiceCallback(voice_engine=voice_engine)
+
     try:
         while True:
             if voice_engine is not None:
@@ -218,7 +221,8 @@ def main() -> None:
 
             try:
                 response = agent.invoke(
-                    {"messages": [{"role": "user", "content": user_input}]}
+                    {"messages": [{"role": "user", "content": user_input}]},
+                    config={"callbacks": [action_callback]},
                 )
                 raw_answer = response["messages"][-1].content
                 answer = clean_llm_response(raw_answer)

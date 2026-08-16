@@ -14,6 +14,7 @@ from speech2text2speech import (
     JarvisHologram,
     attach_to_tts,
     load_whisper_model,
+    JarvisActionVoiceCallback,
 )
 from tools import (
     ALL_TOOLS,
@@ -70,6 +71,12 @@ print('Tool list_directory OK')
 read_res = read_file.invoke({'file_path': 'README.md', 'max_lines': 5})
 assert 'J.A.R.V.I.S.' in read_res
 print('Tool read_file OK')
+
+print('Testing JarvisActionVoiceCallback...')
+cb = JarvisActionVoiceCallback()
+cb.on_tool_start({'name': 'search_files'}, {'query': 'Pirates', 'search_directory': 'Videos'})
+cb.on_tool_start({'name': 'play_media'}, {'file_path': '/path/to/movie.mkv', 'player': 'vlc'})
+print('JarvisActionVoiceCallback OK')
 
 print('Testing Whisper CPU loading...')
 whisper_model = load_whisper_model('base', device='cpu')
