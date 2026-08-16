@@ -220,6 +220,7 @@ def main() -> None:
                 break
 
             try:
+                action_callback.reset()
                 response = agent.invoke(
                     {"messages": [{"role": "user", "content": user_input}]},
                     config={"callbacks": [action_callback]},

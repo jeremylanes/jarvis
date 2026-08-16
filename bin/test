@@ -75,7 +75,13 @@ print('Tool read_file OK')
 print('Testing JarvisActionVoiceCallback...')
 cb = JarvisActionVoiceCallback()
 cb.on_tool_start({'name': 'search_files'}, {'query': 'Pirates', 'search_directory': 'Videos'})
+assert cb._last_spoken_tool == 'search_files'
+# Second consecutive search should be suppressed
+cb.on_tool_start({'name': 'search_files'}, {'query': 'Pirates 2', 'search_directory': 'Videos'})
 cb.on_tool_start({'name': 'play_media'}, {'file_path': '/path/to/movie.mkv', 'player': 'vlc'})
+assert cb._last_spoken_tool == 'play_media'
+cb.reset()
+assert cb._last_spoken_tool is None
 print('JarvisActionVoiceCallback OK')
 
 print('Testing Whisper CPU loading...')

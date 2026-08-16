@@ -792,6 +792,7 @@ class JarvisActionVoiceCallback(BaseCallbackHandler):
     LangChain Callback handler that announces tool execution steps verbally via JARVIS TTS.
 
     Produces real-time, context-aware French spoken status updates as JARVIS performs actions.
+    Suppresses consecutive duplicate tool announcements to ensure fluent, elegant dialogue.
 
     :param voice_engine: Optional SpeechToTextToSpeech instance used to speak aloud.
     :type voice_engine: object | None
@@ -807,6 +808,20 @@ class JarvisActionVoiceCallback(BaseCallbackHandler):
     def __init__(self, voice_engine: object | None = None):
         super().__init__()
         self.voice_engine = voice_engine
+        self._last_spoken_tool: str | None = None
+        self._last_spoken_message: str | None = None
+
+    def reset(self) -> None:
+        """
+        Reset the consecutive tool history between user conversation turns.
+
+        **Usage example**::
+
+            cb = JarvisActionVoiceCallback()
+            cb.reset()
+        """
+        self._last_spoken_tool = None
+        self._last_spoken_message = None
 
     def on_tool_start(self, serialized: dict, input_str: str | dict, **kwargs) -> None:
         """
@@ -824,6 +839,10 @@ class JarvisActionVoiceCallback(BaseCallbackHandler):
         """
         tool_name = serialized.get("name") or serialized.get("id") or ""
 
+        # Suppress consecutive duplicate tool announcements
+        if self._last_spoken_tool == tool_name:
+            return
+
         inputs: dict = {}
         if isinstance(input_str, dict):
             inputs = input_str
@@ -838,33 +857,33 @@ class JarvisActionVoiceCallback(BaseCallbackHandler):
             query = inputs.get("query") or ""
             target_dir = inputs.get("search_directory") or ""
             if query and target_dir:
-                message = f"Recherche de {query} dans le dossier {target_dir}, Monsieur."
+                message = f"Recherche de {query} dans vos dossiers {target_dir}, Monsieur."
             elif query:
-                message = f"Recherche des fichiers pour {query}, Monsieur."
+                message = f"Localisation des fichiers correspondants à {query}, Monsieur."
             else:
-                message = "Recherche des fichiers en cours, Monsieur."
+                message = "Analyse de vos archives en cours, Monsieur."
 
         elif tool_name == "play_media":
             file_path = inputs.get("file_path") or ""
             player = inputs.get("player") or "VLC"
             filename = Path(file_path).name if file_path else ""
             if filename:
-                message = f"Lancement de {filename} avec {player}, Monsieur."
+                message = f"Initialisation de la lecture de {filename} avec {player}, Monsieur."
             else:
                 message = f"Lancement de la lecture avec {player}, Monsieur."
 
         elif tool_name == "list_directory":
             dir_path = inputs.get("directory_path") or ""
             if dir_path:
-                message = f"Exploration du dossier {dir_path}, Monsieur."
+                message = f"Exploration du répertoire {dir_path}, Monsieur."
             else:
-                message = "Exploration du dossier en cours, Monsieur."
+                message = "Consultation du dossier en cours, Monsieur."
 
         elif tool_name == "read_file":
             file_path = inputs.get("file_path") or ""
             filename = Path(file_path).name if file_path else ""
             if filename:
-                message = f"Lecture du fichier {filename}, Monsieur."
+                message = f"Analyse du contenu de {filename}, Monsieur."
             else:
                 message = "Lecture du fichier en cours, Monsieur."
 
@@ -872,31 +891,37 @@ class JarvisActionVoiceCallback(BaseCallbackHandler):
             message = "Calcul en cours, Monsieur."
 
         elif tool_name == "system_metrics":
-            message = "Analyse des paramètres système, Monsieur."
+            message = "Vérification des constantes du système, Monsieur."
 
         elif tool_name == "get_weather":
             city = inputs.get("city") or "Paris"
-            message = f"Consultation de la météo pour {city}, Monsieur."
+            message = f"Consultation du bulletin météo pour {city}, Monsieur."
 
         elif tool_name == "manage_notes":
             action = inputs.get("action") or ""
             if action == "add":
-                message = "Enregistrement de la note, Monsieur."
+                message = "Enregistrement dans votre journal de notes, Monsieur."
             elif action == "list":
-                message = "Récupération de vos notes, Monsieur."
+                message = "Récupération de vos notes personnelles, Monsieur."
             elif action == "clear":
-                message = "Suppression des notes, Monsieur."
+                message = "Suppression de vos notes archivées, Monsieur."
             else:
                 message = "Gestion des notes en cours, Monsieur."
 
         elif tool_name == "open_app_or_url":
             target = inputs.get("target") or ""
             if target:
-                message = f"Ouverture de {target}, Monsieur."
+                message = f"Ouverture immédiate de {target}, Monsieur."
             else:
-                message = "Lancement de l'application, Monsieur."
+                message = "Lancement de l'application demandée, Monsieur."
 
         if message:
+            if message == self._last_spoken_message:
+                return
+
+            self._last_spoken_tool = tool_name
+            self._last_spoken_message = message
+
             if self.voice_engine and hasattr(self.voice_engine, "speak"):
                 self.voice_engine.speak(message, prefix="JARVIS: ")
             else:
