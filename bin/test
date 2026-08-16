@@ -34,9 +34,13 @@ from tools import (
 from main import clean_llm_response
 
 print('Testing clean_llm_response...')
-raw = '<think>Internal thought</think>Bonjour Mr.'
+bt = chr(96)
+raw = f'<think>Internal thought</think>Les actualités indiquent que **Docker VMM** et {bt}postgres:16-alpine{bt} sont prêts.'
 cleaned = clean_llm_response(raw)
-assert cleaned == 'Bonjour Mr.', f'Expected Bonjour Mr., got {cleaned}'
+assert '*' not in cleaned, f'Found asterisk in cleaned text: {cleaned}'
+assert bt not in cleaned, f'Found backtick in cleaned text: {cleaned}'
+assert 'Docker VMM' in cleaned
+assert cleaned == 'Les actualités indiquent que Docker VMM et postgres:16-alpine sont prêts.', f'Unexpected cleaned output: {cleaned}'
 print('clean_llm_response OK')
 
 print('Testing Tools package...')

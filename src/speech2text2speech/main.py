@@ -620,7 +620,19 @@ class TextToSpeech:
         if not text or not text.strip():
             return
 
-        clean_text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+        # Strip think blocks, markdown asterisks, backticks, bullets, and headers
+        clean_text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+        clean_text = re.sub(r"```[\s\S]*?```", "", clean_text)
+        clean_text = re.sub(r"`([^`]+)`", r"\1", clean_text)
+        clean_text = re.sub(r"\*{1,3}([^\*]+)\*{1,3}", r"\1", clean_text)
+        clean_text = re.sub(r"_{1,3}([^_]+)_{1,3}", r"\1", clean_text)
+        clean_text = clean_text.replace("*", "")
+        clean_text = re.sub(r"^\s*#{1,6}\s+", "", clean_text, flags=re.MULTILINE)
+        clean_text = re.sub(r"^\s*[-+]\s+", "", clean_text, flags=re.MULTILINE)
+        clean_text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", clean_text)
+        clean_text = re.sub(r"\n+", " ", clean_text)
+        clean_text = re.sub(r"\s{2,}", " ", clean_text).strip()
+
         if not clean_text:
             return
 

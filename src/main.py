@@ -28,24 +28,43 @@ logger = logging.getLogger(__name__)
 
 def clean_llm_response(text: str) -> str:
     """
-    Clean the LLM output by removing reasoning tags and trailing whitespace.
+    Clean the LLM output by removing reasoning tags, Markdown formatting, and extra whitespace.
 
-    Models like Qwen/DeepSeek may emit internal thoughts inside ``<think>...</think>``.
-    This function removes such blocks to ensure JARVIS only speaks the clean final response.
+    Strips thinking blocks (``<think>...</think>``), Markdown bold/italic asterisks (``*``, ``**``),
+    backticks, and header hashes so that the text can be spoken smoothly and naturally by the TTS engine.
 
     :param text: Raw text from the LLM.
     :type text: str
-    :return: Cleaned response text.
+    :return: Cleaned spoken response text without Markdown syntax.
     :rtype: str
 
     **Usage example**::
 
-        clean = clean_llm_response("<think>Computing</think>At your service, Mr.")
+        clean = clean_llm_response("<think>Computing</think>**Docker VMM** is ready.")
     """
     if not text:
         return ""
-    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-    return cleaned
+    # 1. Remove thinking tags
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    # 2. Remove fenced code blocks
+    cleaned = re.sub(r"```[\s\S]*?```", "", cleaned)
+    # 3. Remove inline code backticks
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    # 4. Remove bold / italic asterisks and underscores
+    cleaned = re.sub(r"\*{1,3}([^\*]+)\*{1,3}", r"\1", cleaned)
+    cleaned = re.sub(r"_{1,3}([^_]+)_{1,3}", r"\1", cleaned)
+    # Remove any remaining stray asterisks
+    cleaned = cleaned.replace("*", "")
+    # 5. Remove markdown headers (# Header)
+    cleaned = re.sub(r"^\s*#{1,6}\s+", "", cleaned, flags=re.MULTILINE)
+    # 6. Remove bullet markers (- item or + item)
+    cleaned = re.sub(r"^\s*[-+]\s+", "", cleaned, flags=re.MULTILINE)
+    # 7. Clean markdown links [text](url) -> text
+    cleaned = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", cleaned)
+    # 8. Normalize spacing and newlines for natural speech
+    cleaned = re.sub(r"\n+", " ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned.strip()
 
 
 # LLM & Agent Setup
@@ -106,6 +125,8 @@ agent = create_agent(
             ## Conversation Rules
 
             - Always respond in French, regardless of the language used by the user.
+            - Always speak in plain, natural conversational text.
+            - Never use Markdown asterisks (**bold** or *italic*), markdown bullet points, or backticks in spoken responses.  # noqa
             - Answer only what the user asks.
             - Never ask "How can I help you?"
             - Never ask "What can I do for you?"
