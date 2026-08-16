@@ -58,6 +58,7 @@ from typing import ClassVar
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
+import whisper
 from piper.voice import PiperVoice
 from vosk import KaldiRecognizer, Model
 
@@ -69,6 +70,83 @@ logger = logging.getLogger(__name__)
 # Robust path resolution
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "model/vosk-model-small-fr-0.22"
+
+# Whisper configuration (strictly CPU to preserve GPU VRAM for Ollama)
+WHISPER_MODEL_NAME = "medium"
+WHISPER_DEVICE = "cpu"
+
+_whisper_model_cache: dict[tuple[str, str], whisper.Whisper] = {}
+
+
+def load_whisper_model(
+    model_name: str = WHISPER_MODEL_NAME, device: str = WHISPER_DEVICE
+) -> whisper.Whisper | None:
+    """
+    Load and cache the Whisper speech recognition model explicitly on CPU.
+
+    Running Whisper on CPU avoids consuming GPU VRAM on systems with dedicated
+    graphics, reserving maximum VRAM for local LLM inference via Ollama.
+
+    :param model_name: Whisper model size name (e.g. ``"medium"`` or ``"small"``).
+    :type model_name: str
+    :param device: Target device for Whisper computation (defaults to ``"cpu"``).
+    :type device: str
+    :return: Loaded Whisper model instance, or None if loading failed.
+    :rtype: whisper.Whisper | None
+
+    **Usage example**::
+
+        from speech2text2speech.main import load_whisper_model
+
+        model = load_whisper_model("medium", device="cpu")
+    """
+    key = (model_name, device)
+    if key in _whisper_model_cache:
+        return _whisper_model_cache[key]
+
+    try:
+        logger.info("Loading Whisper model (%s) on %s...", model_name, device)
+        model = whisper.load_model(model_name, device=device)
+        logger.info("Whisper model loaded successfully on %s.", device)
+        _whisper_model_cache[key] = model
+        return model
+    except Exception as err:
+        logger.error("Failed to load Whisper model on %s: %s", device, err)
+        return None
+
+
+def transcribe_whisper(model: whisper.Whisper, audio_int16: np.ndarray) -> str:
+    """
+    Transcribe a mono int16 audio buffer with Whisper on CPU.
+
+    :param model: Loaded Whisper model instance.
+    :type model: whisper.Whisper
+    :param audio_int16: Raw PCM samples as an int16 numpy array.
+    :type audio_int16: numpy.ndarray
+    :return: Stripped recognized French text.
+    :rtype: str
+
+    **Usage example**::
+
+        from speech2text2speech.main import load_whisper_model, transcribe_whisper
+
+        model = load_whisper_model("medium", device="cpu")
+        if model is not None:
+            text = transcribe_whisper(model, audio_samples)
+    """
+    if audio_int16.size == 0:
+        return ""
+
+    audio_float = audio_int16.astype(np.float32) / 32768.0
+    result = model.transcribe(
+        audio_float,
+        language="fr",
+        fp16=False,
+        task="transcribe",
+        condition_on_previous_text=False,
+        temperature=0.0,
+    )
+    return (result.get("text") or "").strip()
 
 
 def _truncate_to_terminal_width(text: str, prefix: str = "", margin: int = 2) -> str:
@@ -614,17 +692,89 @@ class TextToSpeech:
 @dataclass
 class SpeechToTextToSpeech(SpeechToText, TextToSpeech):
     """
-    Combined speech-to-text and text-to-speech pipeline.
+    Unified voice pipeline composing speech recognition (Vosk + Whisper) and speech synthesis (Piper).
 
-    Inherits :class:`SpeechToText` for microphone capture / transcription and
-    :class:`TextToSpeech` for voice synthesis, making all capabilities
-    available on a single object.
+    Inherits :class:`SpeechToText` for microphone streaming capture and high-accuracy Whisper
+    refinement, and :class:`TextToSpeech` for offline Piper voice synthesis and real-time
+    holographic HUD synchronization.
+
+    :param whisper_model_name: Default Whisper model size (defaults to ``"medium"``).
+    :type whisper_model_name: str
+    :param whisper_device: Target compute device for Whisper (defaults to ``"cpu"``).
+    :type whisper_device: str
 
     **Usage example**::
 
-        agent = SpeechToTextToSpeech()
-        agent.speak("Transcription complete.")
+        from speech2text2speech import SpeechToTextToSpeech
+
+        voice_engine = SpeechToTextToSpeech.create()
+        user_turn = voice_engine.listen()
+        voice_engine.speak(f"Received: {user_turn}", prefix="JARVIS: ")
     """
+
+    whisper_model_name: str = WHISPER_MODEL_NAME
+    whisper_device: str = WHISPER_DEVICE
+
+    def __post_init__(self):
+        """
+        Initialize base components and automatically load Whisper model if not already set.
+        """
+        super().__post_init__()
+        if self.whisper_model is None and self.whisper_model_name:
+            self.whisper_model = load_whisper_model(
+                self.whisper_model_name, device=self.whisper_device
+            )
+
+    @classmethod
+    def create(
+        cls,
+        hologram: object | None = None,
+        whisper_model_name: str = WHISPER_MODEL_NAME,
+        whisper_device: str = WHISPER_DEVICE,
+    ) -> "SpeechToTextToSpeech":
+        """
+        Factory method to instantiate a fully configured unified voice engine.
+
+        :param hologram: Optional hologram HUD controller to synchronize with voice.
+        :type hologram: object | None
+        :param whisper_model_name: Name of the Whisper model to load (defaults to ``"medium"``).
+        :type whisper_model_name: str
+        :param whisper_device: Device for Whisper computation (defaults to ``"cpu"``).
+        :type whisper_device: str
+        :return: Instantiated and configured SpeechToTextToSpeech instance.
+        :rtype: SpeechToTextToSpeech
+
+        **Usage example**::
+
+            from speech2text2speech import SpeechToTextToSpeech
+
+            engine = SpeechToTextToSpeech.create(hologram=None)
+        """
+        whisper_model = load_whisper_model(whisper_model_name, device=whisper_device)
+        return cls(
+            hologram=hologram,
+            whisper_model=whisper_model,
+            whisper_model_name=whisper_model_name,
+            whisper_device=whisper_device,
+        )
+
+    def listen(self, timeout_silence: float = 1.2, allow_keyboard: bool = True) -> str:
+        """
+        Capture a single user turn via live microphone streaming or keyboard input.
+
+        :param timeout_silence: Duration of silence in seconds to detect turn completion.
+        :type timeout_silence: float
+        :param allow_keyboard: Whether to allow interactive keyboard input.
+        :type allow_keyboard: bool
+        :return: Transcribed speech or typed input string.
+        :rtype: str
+
+        **Usage example**::
+
+            engine = SpeechToTextToSpeech.create()
+            user_text = engine.listen()
+        """
+        return self.listen_user_turn(timeout_silence=timeout_silence, allow_keyboard=allow_keyboard)
 
     def setup(self):
         """

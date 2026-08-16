@@ -7,9 +7,15 @@ cd "$(dirname "$0")/.."
 export PYTHONPATH=src
 python3 -c "
 import sys
-from speech2text2speech.main import SpeechToText, TextToSpeech, SpeechToTextToSpeech
-from speech2text2speech.hologram import JarvisHologram, attach_to_tts
-from main import load_whisper_model, clean_llm_response
+from speech2text2speech import (
+    SpeechToText,
+    TextToSpeech,
+    SpeechToTextToSpeech,
+    JarvisHologram,
+    attach_to_tts,
+    load_whisper_model,
+)
+from main import clean_llm_response
 
 print('Testing clean_llm_response...')
 raw = '<think>Internal thought</think>Bonjour Mr.'
@@ -32,6 +38,13 @@ print('Testing SpeechToText instantiation...')
 stt = SpeechToText()
 assert stt.rec is not None
 print('SpeechToText instantiation OK')
+
+print('Testing SpeechToTextToSpeech unified engine...')
+engine = SpeechToTextToSpeech.create(whisper_model_name='base')
+assert engine.voice is not None
+assert engine.rec is not None
+assert engine.whisper_model is not None
+print('SpeechToTextToSpeech unified engine OK')
 
 print('Testing Hologram...')
 holo = JarvisHologram()
