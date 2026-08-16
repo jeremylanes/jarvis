@@ -26,6 +26,8 @@ from speech2text2speech.main import SpeechToText, TextToSpeech
 from tools.main import current_time
 
 warnings.filterwarnings("ignore", category=LangChainBetaWarning)
+warnings.filterwarnings("ignore", message="Performing inference on CPU when CUDA is available")
+warnings.filterwarnings("ignore", category=UserWarning, module="whisper")
 logger = logging.getLogger(__name__)
 
 # Whisper configuration (strictly CPU to preserve GPU VRAM for Ollama)
@@ -99,8 +101,6 @@ def transcribe_whisper(model: whisper.Whisper, audio_int16: np.ndarray) -> str:
         task="transcribe",
         condition_on_previous_text=False,
         temperature=0.0,
-        no_speech_threshold=0.6,
-        compression_ratio_threshold=2.4,
     )
     return (result.get("text") or "").strip()
 
@@ -296,10 +296,11 @@ def main() -> None:
         logger.error("Failed to initialize TTS engine: %s", err)
 
     # 3. Initialize Speech-to-Text
+    whisper_model = load_whisper_model(WHISPER_MODEL_NAME, device=WHISPER_DEVICE)
     stt = None
     try:
-        stt = SpeechToText()
-        logger.info("Streaming STT engine initialized successfully.")
+        stt = SpeechToText(whisper_model=whisper_model)
+        logger.info("Streaming STT engine with Whisper initialized successfully.")
     except Exception as err:
         logger.error("Failed to initialize streaming STT engine: %s", err)
 

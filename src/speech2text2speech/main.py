@@ -48,7 +48,9 @@ import shutil
 import sys
 import threading
 import time
+import warnings
 import wave
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
@@ -58,6 +60,9 @@ import sounddevice as sd
 import soundfile as sf
 from piper.voice import PiperVoice
 from vosk import KaldiRecognizer, Model
+
+warnings.filterwarnings("ignore", message="Performing inference on CPU when CUDA is available")
+warnings.filterwarnings("ignore", category=UserWarning, module="whisper")
 
 logger = logging.getLogger(__name__)
 
@@ -93,13 +98,46 @@ def _truncate_to_terminal_width(text: str, prefix: str = "", margin: int = 2) ->
     return text
 
 
+def _trim_silence(
+    audio: np.ndarray, threshold: float = 0.015, pad_ms: int = 100, sr: int = 16000
+) -> np.ndarray:
+    """
+    Trim leading and trailing silence from float32 audio samples.
+
+    :param audio: 1D audio sample array in float32 format.
+    :type audio: numpy.ndarray
+    :param threshold: Amplitude threshold to distinguish speech from silence.
+    :type threshold: float
+    :param pad_ms: Duration in milliseconds of padding to keep around active speech.
+    :type pad_ms: int
+    :param sr: Audio sample rate in Hz (defaults to 16 000).
+    :type sr: int
+    :return: Trimmed audio array.
+    :rtype: numpy.ndarray
+
+    **Usage example**::
+
+        trimmed = _trim_silence(audio_samples)
+    """
+    if audio.size == 0:
+        return audio
+    active = np.where(np.abs(audio) > threshold)[0]
+    if len(active) == 0:
+        return audio
+    pad_samples = int(sr * (pad_ms / 1000.0))
+    start = max(0, active[0] - pad_samples)
+    end = min(len(audio), active[-1] + pad_samples)
+    return audio[start:end]
+
+
 @dataclass
 class SpeechToText:
     """
-    Offline speech-to-text transcriber backed by Vosk.
+    Offline speech-to-text transcriber backed by Vosk and optional Whisper.
 
     Captures raw audio from the default microphone at 16 kHz, feeds it to a
-    :class:`vosk.KaldiRecognizer`, and streams recognised partial words in real-time.
+    :class:`vosk.KaldiRecognizer` for real-time live preview feedback, and optionally
+    refines the complete utterance with a loaded Whisper model for high accuracy.
     Supports both conversational turn capture and continuous paragraph persistence.
 
     :param q: Thread-safe queue used to pass raw audio chunks from the
@@ -124,6 +162,8 @@ class SpeechToText:
     :param json_path: Filesystem path where transcription paragraphs are
         persisted as a JSON array.
     :type json_path: pathlib.Path
+    :param whisper_model: Optional Whisper model used for accurate final transcription.
+    :type whisper_model: object | None
 
     **Usage example**::
 
@@ -140,6 +180,7 @@ class SpeechToText:
     last_speech_time: float = field(default_factory=time.time)
     is_listening_msg_visible: bool = False
     json_path: Path = field(default_factory=lambda: BASE_DIR / "transcription.json")
+    whisper_model: object | None = None
 
     def __post_init__(self):
         """
@@ -254,6 +295,8 @@ class SpeechToText:
 
         speech_started = False
         accumulated_chunks: list[str] = []
+        recorded_audio_chunks: list[bytes] = []
+        pre_speech_buffer: deque[bytes] = deque(maxlen=3)
         last_speech_time = time.time()
 
         try:
@@ -277,11 +320,18 @@ class SpeechToText:
 
                     while not self.q.empty():
                         data = self.q.get_nowait()
+                        if not speech_started:
+                            pre_speech_buffer.append(data)
+                        else:
+                            recorded_audio_chunks.append(data)
+
                         if self.rec.AcceptWaveform(data):
                             res = json.loads(self.rec.Result())
                             chunk_text = res.get("text", "").strip()
                             if chunk_text:
-                                speech_started = True
+                                if not speech_started:
+                                    speech_started = True
+                                    recorded_audio_chunks = list(pre_speech_buffer)
                                 last_speech_time = time.time()
                                 accumulated_chunks.append(chunk_text)
                                 current_disp = " ".join(accumulated_chunks)
@@ -291,7 +341,9 @@ class SpeechToText:
                             part_res = json.loads(self.rec.PartialResult())
                             partial = part_res.get("partial", "").strip()
                             if partial:
-                                speech_started = True
+                                if not speech_started:
+                                    speech_started = True
+                                    recorded_audio_chunks = list(pre_speech_buffer)
                                 last_speech_time = time.time()
                                 current_disp = " ".join(accumulated_chunks + [partial])
                                 disp_text = _truncate_to_terminal_width(current_disp, prefix="You: ")
@@ -305,12 +357,36 @@ class SpeechToText:
                                 accumulated_chunks.append(final_extra)
 
                             full_utterance = " ".join(accumulated_chunks).strip()
+
+                            # Refine with Whisper model if available for maximum accuracy
+                            if self.whisper_model is not None and recorded_audio_chunks:
+                                try:
+                                    raw_pcm = b"".join(recorded_audio_chunks)
+                                    audio_int16 = np.frombuffer(raw_pcm, dtype=np.int16)
+                                    if audio_int16.size > 0:
+                                        audio_float = audio_int16.astype(np.float32) / 32768.0
+                                        w_res = self.whisper_model.transcribe(
+                                            audio_float,
+                                            language="fr",
+                                            fp16=False,
+                                            task="transcribe",
+                                            condition_on_previous_text=False,
+                                            temperature=0.0,
+                                        )
+                                        whisper_text = (w_res.get("text") or "").strip()
+                                        if whisper_text:
+                                            full_utterance = whisper_text
+                                except Exception as exc:
+                                    logger.warning("Whisper transcription fallback to Vosk: %s", exc)
+
                             if full_utterance:
                                 print(f"\r\033[KYou: {full_utterance}")
                                 return full_utterance
 
                             speech_started = False
                             accumulated_chunks = []
+                            recorded_audio_chunks = []
+                            pre_speech_buffer.clear()
                             print("\r\033[KYou (speak or type): ", end="", flush=True)
 
                     time.sleep(0.01)
