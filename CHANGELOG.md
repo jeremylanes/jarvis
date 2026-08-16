@@ -1,0 +1,43 @@
+## v0.1.0 (2026-08-16)
+
+### Feat
+
+- set up commitizen
+- install commitizen
+- migrade to uv
+- add news tools
+- jarvis action voice callback
+- add list directory, play media and  read files tools
+- add some tools
+- add down script
+- replace vosk model by whisper
+- set up bin up script
+- set up vllm service
+- docker compose initialisation
+- speak commands
+- set prompt system
+- set chat
+- perform tools modul
+- basic agent
+- install langchain
+- set main speaking
+- **sttts**: fix SpeechToTextToSpeech class
+- tts friday voice :)
+
+### Fix
+
+- clean llm response
+- jarvis action voice callback reset
+- listerning refactor
+- add conventional pre-commit hook
+- refactor code base structure
+- upgrade whisper model and fix streaming issues
+- always respond in French
+- always respond in French
+- audio streaming and bin scripts
+- use mediom whisper model
+- fix temperature at .2
+- refactor
+- ajust temperature
+- import
+- **sttts**: clean docstrings
