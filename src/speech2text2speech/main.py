@@ -341,7 +341,7 @@ class SpeechToText:
             print("\r" + " " * 30 + "\r", end="", flush=True)
             self.is_listening_msg_visible = False
 
-    def listen_user_turn(self, timeout_silence: float = 1.2, allow_keyboard: bool = True) -> str:
+    def listen(self, timeout_silence: float = 1.2, allow_keyboard: bool = True) -> str:
         """
         Capture a single conversational turn from the user via microphone or keyboard.
 
@@ -359,7 +359,7 @@ class SpeechToText:
         **Usage example**::
 
             stt = SpeechToText()
-            text = stt.listen_user_turn(timeout_silence=1.2)
+            text = stt.listen(timeout_silence=1.2)
             print(f"User said: {text}")
         """
         while not self.q.empty():
@@ -475,6 +475,8 @@ class SpeechToText:
         except Exception as exc:
             logger.error("Audio capture exception: %s", exc)
             return input().strip()
+
+    listen_user_turn = listen
 
     def start_listening(self):
         """
@@ -757,24 +759,6 @@ class SpeechToTextToSpeech(SpeechToText, TextToSpeech):
             whisper_model_name=whisper_model_name,
             whisper_device=whisper_device,
         )
-
-    def listen(self, timeout_silence: float = 1.2, allow_keyboard: bool = True) -> str:
-        """
-        Capture a single user turn via live microphone streaming or keyboard input.
-
-        :param timeout_silence: Duration of silence in seconds to detect turn completion.
-        :type timeout_silence: float
-        :param allow_keyboard: Whether to allow interactive keyboard input.
-        :type allow_keyboard: bool
-        :return: Transcribed speech or typed input string.
-        :rtype: str
-
-        **Usage example**::
-
-            engine = SpeechToTextToSpeech.create()
-            user_text = engine.listen()
-        """
-        return self.listen_user_turn(timeout_silence=timeout_silence, allow_keyboard=allow_keyboard)
 
     def setup(self):
         """
