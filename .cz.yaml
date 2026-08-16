@@ -1,0 +1,12 @@
+---
+commitizen:
+  bump_message: 'chore(release): v$current_version -> v$new_version'
+  changelog_file: CHANGELOG.md
+  hooks:
+    post_bump: git cliff --tag v$new_version -o CHANGELOG.md
+  name: cz_conventional_commits
+  tag_format: v$version
+  update_changelog_on_bump: true
+  version: 0.0.0
+  version_files:
+  - VERSION
