@@ -214,6 +214,7 @@ agent = create_agent(
 
             ## Conversation Rules
 
+            - Always respond in French, regardless of the language used by the user.
             - Answer only what the user asks.
             - Never ask "How can I help you?"
             - Never ask "What can I do for you?"
