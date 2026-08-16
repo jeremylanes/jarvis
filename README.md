@@ -1,134 +1,142 @@
-# jarvis
-Just A Rather Very Intelligent System
-# Jarvis
+# J.A.R.V.I.S.
 **Just A Rather Very Intelligent System**
 
-Jarvis is a modular, local-first AI assistant designed to provide natural voice interaction, contextual reasoning, and personal automation — all within a private, extensible Python environment.
-It aims to reproduce the *core functional essence* of Marvel’s J.A.R.V.I.S., focusing only on what’s realistically achievable with current open technologies.
+J.A.R.V.I.S. is a modular, local-first AI voice assistant inspired by Marvel's J.A.R.V.I.S. It delivers real-time voice interactions, conversational reasoning, and extensible tool integration — running entirely offline on your local machine with an Iron Man-style holographic HUD.
 
 ---
 
-## 🚀 Core Philosophy
-- **Local-first**: all processing runs locally when possible (Whisper, LLMs, TTS).
-- **Modular**: every function is a self-contained “skill”.
-- **Simple & robust**: minimal dependencies, clean architecture, Docker-ready.
-- **Private**: no data collection, no tracking, full local memory control.
-- **Extensible**: easily add new skills, devices, or APIs.
+## 🚀 Key Features
+
+- **🧠 Local LLM & LangChain Agent**: Powered by Ollama (`qwen35-claude-coder:9b`) and LangChain. Features a refined, loyal, and witty Jarvis persona communicating strictly in French with reasoning capabilities.
+- **🎙️ Hybrid Speech-to-Text (STT)**:
+  - **Zero-latency live preview**: Real-time word streaming to terminal powered by Vosk.
+  - **High-accuracy turn transcription**: Automatic refinement using **Whisper** (`medium`) running strictly on CPU to preserve GPU VRAM for the local LLM.
+- **🔊 Piper Neural Text-to-Speech (TTS)**: Offline voice synthesis (`fr_FR-upmc-medium.onnx`) with synchronized word-by-word streaming and RMS amplitude tracking.
+- **💫 Iron Man Holographic HUD**: Transparent, floating PySide6 / Qt interface featuring rotating HUD rings, particle glows, and real-time audio amplitude reaction.
+- **🛠️ Extensible Tool System**: Modular LangChain tools (`@tool`) enabling system interaction, time checking, and custom automation.
+- **🔒 100% Private & Local-First**: No data leaves your machine. No telemetry, no external cloud dependencies required.
 
 ---
 
-## 🧱 Project Structure
+## 🧱 Architecture & Project Structure
 
-```bash
-
+```text
 jarvis/
-│
-├── core/ # Intelligence core
-│ ├── agent.py # Central logic & orchestration
-│ ├── memory.py # Context persistence and recall
-│ ├── actions.py # System-level commands
-│ ├── llm_client.py # Interface to LLM (local or API)
-│ ├── scheduler.py # Timed and recurring tasks
-│ └── config.yaml # Configuration and API keys
-│
-├── skills/ # Functional modules (plugins)
-│ ├── notes.py
-│ ├── calendar.py
-│ ├── websearch.py
-│ ├── system_control.py
-│ └── media.py
-│
-├── data/ # Local memory, logs, vector stores
-│
-├── docker-compose.yml
-├── requirements.txt
+├── bin/
+│   ├── run                      # Launch the interactive JARVIS voice assistant
+│   ├── test                     # Run automated integration & unit tests
+│   ├── up                       # Start optional background docker services
+│   └── down                     # Stop background docker services
+├── src/
+│   ├── main.py                  # Agent core: LLM setup, system prompt & main loop
+│   ├── speech2text2speech/      # Unified audio processing & visualizer package
+│   │   ├── __init__.py          # Package exports (SpeechToTextToSpeech, Hologram)
+│   │   ├── main.py              # STT (Vosk + Whisper), TTS (Piper) & SpeechToTextToSpeech
+│   │   ├── hologram.py          # PySide6 Iron Man Holographic HUD overlay
+│   │   └── model/               # Offline acoustic models (Vosk & Piper ONNX)
+│   │       ├── piper/           # Piper ONNX voices & configs
+│   │       └── vosk-model-.../  # Vosk acoustic speech model
+│   └── tools/
+│       ├── __init__.py
+│       └── main.py              # Extensible LangChain tool definitions (e.g. current_time)
+├── docker-compose.yml           # Optional vLLM / Ollama container orchestration
+├── requirements.txt             # Pinned project dependencies
 └── README.md
 ```
----
-
-## 🧠 Core Functionalities
-
-### 1. Intelligence Core
-- Context-aware reasoning and conversation flow
-- Short- and long-term memory (via SQLite or ChromaDB)
-- Modular skill orchestration
-- Task scheduling and event triggering
-- Lightweight state persistence across sessions
-
-### 2. Voice Interface
-- Speech-to-text via **Whisper** (local or API)
-- Text-to-speech via **ElevenLabs**, **gTTS**, or OpenAI TTS
-- Wake word detection (“Jarvis”)
-- Real-time conversational loop (listen → think → speak)
-- Optional web dashboard (HTMX / Alpine.js)
-
-### 3. Personal Assistant
-- Task & notes management
-- Calendar reminders (Google Calendar integration optional)
-- File search and summarization
-- Web search and information synthesis
-- Command execution (“open VSCode”, “play music”)
-
-### 4. Environment Control
-- PC-level automation (apps, volume, brightness, system info)
-- Integration with **Home Assistant** (optional)
-- MQTT/REST control for smart devices
-- Contextual status reporting (“lights are on”, “temperature is 21°C”)
-
----
-
-## 🧩 Optional Extensions
-- Local or API-based LLMs (OpenAI, Claude, Ollama, Mistral)
-- Custom skill loader (auto-discovery from `skills/`)
-- Vector memory (embeddings for documents, notes, conversations)
-- REST API layer for mobile or web clients
-- Progressive Web App (PWA) for mobile integration
 
 ---
 
 ## ⚙️ Tech Stack
-- **Python 3.11+**
-- **FastAPI** or **Django** (optional web interface)
-- **LangChain / LiteLLM** for LLM abstraction
-- **Whisper** (speech recognition)
-- **gTTS / ElevenLabs / OpenAI TTS** (speech synthesis)
-- **ChromaDB / SQLite** (memory)
-- **Docker + Traefik** (deployment)
-- **HTMX + Alpine.js + TailwindCSS** (optional frontend)
+
+- **Core**: Python 3.11+ / Python 3.14
+- **Intelligence**: LangChain Core & Agents, Ollama / vLLM
+- **Speech-to-Text (STT)**: OpenAI Whisper (`medium` on CPU) + Vosk (offline streaming)
+- **Text-to-Speech (TTS)**: Piper TTS (ONNX runtime) + SoundDevice + SoundFile
+- **Visual Interface**: PySide6 (Qt) Holographic HUD with real-time audio reactivity
+- **Tools & Automation**: LangChain Tool decorators
 
 ---
 
-## 🧭 Roadmap (realistic order)
+## 📦 Quick Start
 
-| Stage | Goal | Status |
-|-------|------|--------|
-| **1. Core Architecture** | Agent, memory, skill system | ✅ |
-| **2. Voice I/O Loop** | Speech recognition + synthesis | ✅ |
-| **3. Personal Assistant Skills** | Notes, calendar, system control | ⏳ |
-| **4. Local Environment Control** | PC automation, Home Assistant API | ⏳ |
-| **5. Web/PWA Interface** | Live dashboard + mobile access | ✅ |
-| **6. Persistent Long-Term Memory** | Vector database integration | ⏳ |
+### 1. Prerequisites
+
+Ensure you have system audio libraries installed (PortAudio / ALSA):
+```bash
+# Ubuntu / Debian
+sudo apt-get install -y portaudio19-dev libasound2-dev
+```
+
+Ensure **Ollama** is running locally with your desired model:
+```bash
+ollama run rafw007/qwen35-claude-coder:9b
+```
+
+### 2. Installation
+
+Clone the repository and install dependencies:
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 3. Launching JARVIS
+
+Start the full assistant (HUD + Voice + Agent):
+```bash
+./bin/run
+```
+
+Or run automated tests to verify model loading and lifecycle:
+```bash
+./bin/test
+```
 
 ---
 
-## 🔒 Privacy & Local Execution
-All modules are designed to run locally, keeping your data private.
-External APIs (if used) are optional and can be disabled in `config.yaml`.
+## 🗣️ Interaction
+
+- **Voice Input**: Speak naturally into your microphone. Words stream live on screen in real time, followed by Whisper high-accuracy transcription when you stop speaking.
+- **Keyboard Input**: Type directly in the terminal at any prompt if you prefer text input over voice.
+- **Exit**: Say or type `exit`, `quit`, `stop`, or `arret` to safely shut down JARVIS.
 
 ---
 
-## 🧰 Setup (coming soon)
-Detailed setup instructions and `docker-compose.yml` will be provided once the core modules are implemented.
+## 🧩 Programmatic Usage
+
+You can import and use the unified voice engine in your own scripts:
+
+```python
+from speech2text2speech import SpeechToTextToSpeech, JarvisHologram
+
+# Initialize HUD and voice engine
+hologram = JarvisHologram()
+hologram.start()
+
+voice_engine = SpeechToTextToSpeech.create(hologram=hologram)
+
+# Listen to user turn
+user_text = voice_engine.listen()
+print(f"User said: {user_text}")
+
+# Synthesize speech
+voice_engine.speak("À vos ordres, Monsieur.", prefix="JARVIS: ")
+
+hologram.stop()
+```
 
 ---
 
-## 🧩 License
-GPLv3 — open, share, modify, contribute.
-Just don’t build Ultron.
+## 📄 License
+
+GPLv3 — Open, share, modify, and contribute.
+*Just don't build Ultron.*
 
 ---
 
 ## 🦾 Author
-**Jeremy Lane** — Full-stack developer (Python/Django/HTMX/Tailwind/Alpine.js/Docker/Traefik).
-Focus: efficiency, simplicity, robustness.
-🔗 [www.jerermy.berlin](https://www.jerermy.berlin)
+
+**Jeremy LANE**
+Focus: efficiency, minimalism, robustness, and local-first AI architectures.
+🔗 [www.jeremy.berlin](https://www.jeremy.berlin)
