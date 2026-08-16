@@ -15,7 +15,19 @@ from speech2text2speech import (
     attach_to_tts,
     load_whisper_model,
 )
-from tools import ALL_TOOLS, current_time, system_metrics, calculate, get_weather, manage_notes, open_app_or_url
+from tools import (
+    ALL_TOOLS,
+    current_time,
+    system_metrics,
+    calculate,
+    get_weather,
+    manage_notes,
+    open_app_or_url,
+    search_files,
+    list_directory,
+    read_file,
+    play_media,
+)
 from main import clean_llm_response
 
 print('Testing clean_llm_response...')
@@ -25,7 +37,7 @@ assert cleaned == 'Bonjour Mr.', f'Expected Bonjour Mr., got {cleaned}'
 print('clean_llm_response OK')
 
 print('Testing Tools package...')
-assert len(ALL_TOOLS) == 6, f'Expected 6 tools, got {len(ALL_TOOLS)}'
+assert len(ALL_TOOLS) == 10, f'Expected 10 tools, got {len(ALL_TOOLS)}'
 
 time_res = current_time.invoke({})
 assert 'ISO:' in time_res
@@ -46,6 +58,18 @@ note_list = manage_notes.invoke({'action': 'list'})
 assert 'Test automated note' in note_list
 manage_notes.invoke({'action': 'clear'})
 print('Tool manage_notes OK')
+
+search_res = search_files.invoke({'query': 'Pirates', 'search_directory': '~/Videos'})
+assert 'Pirates' in search_res or 'Found' in search_res or 'No files' in search_res
+print('Tool search_files OK')
+
+list_res = list_directory.invoke({'directory_path': '~/Videos'})
+assert 'Contents of' in list_res
+print('Tool list_directory OK')
+
+read_res = read_file.invoke({'file_path': 'README.md', 'max_lines': 5})
+assert 'J.A.R.V.I.S.' in read_res
+print('Tool read_file OK')
 
 print('Testing Whisper CPU loading...')
 whisper_model = load_whisper_model('base', device='cpu')

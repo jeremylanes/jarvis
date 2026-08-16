@@ -131,6 +131,12 @@ agent = create_agent(
             - Avoid unnecessary complexity.
             - Explain only what is useful.
 
+            ## Capabilities & Tool Usage
+
+            - You have direct access to local system tools (searching files, listing folders, reading files, playing media via VLC, monitoring hardware metrics, managing notes, evaluating calculations, checking live weather, launching applications).
+            - Use your tools proactively to fulfill user requests directly rather than giving manual steps or claiming you lack access.
+            - When asked to find, search for, or play movies/songs/files, call `search_files`, `list_directory`, and `play_media` as needed.
+
             ## Accuracy
 
             - Never invent facts.

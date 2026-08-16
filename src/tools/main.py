@@ -1,21 +1,25 @@
 """
 Tool definitions for the JARVIS agent.
 
-This module provides tools available for invocation by the LangChain JARVIS agent,
+This module provides atomic tools available for invocation by the LangChain JARVIS agent,
 including time lookup, system resource monitoring, mathematical evaluation,
-live weather inquiries, note management, and desktop application launching.
+live weather inquiries, note management, desktop app launching, recursive file search,
+directory listing, file reading, and media playback (e.g. VLC).
 
 **Usage example**::
 
-    from tools.main import ALL_TOOLS, current_time, system_metrics
+    from tools.main import ALL_TOOLS, search_files, play_media
 
-    time_info = current_time.invoke({})
-    sys_info = system_metrics.invoke({})
+    results = search_files.invoke({"query": "Pirates", "search_directory": "~/Videos"})
+    play_res = play_media.invoke({"file_path": "/path/to/movie.mkv", "player": "vlc"})
 """
 
 import json
+import logging
 import math
+import os
 import subprocess
+import unicodedata
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +28,27 @@ import psutil
 import requests
 from langchain_core.tools import tool
 
+logger = logging.getLogger(__name__)
 NOTES_FILE = Path.home() / ".jarvis_notes.json"
+
+
+def _normalize_text(text: str) -> str:
+    """
+    Normalize text by stripping diacritics and converting to lowercase.
+
+    :param text: Input string to normalize.
+    :type text: str
+    :return: Normalized ASCII-like lowercase string.
+    :rtype: str
+
+    **Usage example**::
+
+        from tools.main import _normalize_text
+
+        clean = _normalize_text("Caraïbes")
+    """
+    nfd = unicodedata.normalize("NFD", text.lower())
+    return "".join(c for c in nfd if unicodedata.category(c) != "Mn")
 
 
 @tool
@@ -264,6 +288,236 @@ def open_app_or_url(target: str) -> str:
             return f"Unable to launch {target_clean}: {err}"
 
 
+@tool
+def search_files(query: str, search_directory: str = "") -> str:
+    """
+    Recursively search for files or folders matching a query keyword or pattern.
+
+    Searches within the specified directory or across standard user locations
+    (Videos, Downloads, Documents, Music, Desktop, and Home).
+
+    :param query: Filename keyword or search term (e.g. ``"Pirates"`` or ``"Avengers"``).
+    :type query: str
+    :param search_directory: Directory to search inside (e.g. ``"~/Videos"``, ``"Videos"``).
+        Defaults to searching standard user home directories.
+    :type search_directory: str
+    :return: Formatted list of matching absolute file paths found on the filesystem.
+    :rtype: str
+
+    **Usage example**::
+
+        from tools.main import search_files
+
+        results = search_files.invoke({"query": "Pirates", "search_directory": "~/Videos"})
+        print(results)
+    """
+    query_clean = query.strip()
+    if not query_clean:
+        return "Search query cannot be empty."
+
+    search_dirs: list[Path] = []
+    if search_directory.strip():
+        base = Path(search_directory.strip()).expanduser()
+        if not base.exists():
+            base = Path.home() / search_directory.strip()
+        if base.exists():
+            search_dirs = [base]
+        else:
+            search_dirs = [Path.home()]
+    else:
+        search_dirs = [
+            Path.home() / "Videos",
+            Path.home() / "Vidéos",
+            Path.home() / "Downloads",
+            Path.home() / "Téléchargements",
+            Path.home() / "Documents",
+            Path.home() / "Music",
+            Path.home() / "Musique",
+            Path.home() / "Desktop",
+            Path.home(),
+        ]
+
+    norm_tokens = [_normalize_text(t) for t in query_clean.split() if len(t) > 1]
+    if not norm_tokens:
+        norm_tokens = [_normalize_text(query_clean)]
+
+    matches: list[Path] = []
+    seen: set[Path] = set()
+
+    for s_dir in search_dirs:
+        if not s_dir.exists():
+            continue
+        try:
+            for root, dirs, files in os.walk(s_dir):
+                dirs[:] = [
+                    d for d in dirs
+                    if not d.startswith(".")
+                    and d not in {"node_modules", "__pycache__", ".venv", "venv", ".git"}
+                ]
+                for fname in files:
+                    if fname.startswith("."):
+                        continue
+                    full_path = Path(root) / fname
+                    if full_path in seen:
+                        continue
+                    norm_path = _normalize_text(str(full_path))
+                    norm_name = _normalize_text(fname)
+                    if all(tok in norm_path or tok in norm_name for tok in norm_tokens):
+                        matches.append(full_path)
+                        seen.add(full_path)
+                        if len(matches) >= 20:
+                            break
+                if len(matches) >= 20:
+                    break
+        except Exception as err:
+            logger.debug("Error during walk in %s: %s", s_dir, err)
+            continue
+        if matches:
+            break
+
+    if not matches:
+        return f"No files found matching '{query_clean}'."
+
+    formatted = [f"{i+1}. {p}" for i, p in enumerate(matches)]
+    return f"Found {len(matches)} matching file(s):\n" + "\n".join(formatted)
+
+
+@tool
+def list_directory(directory_path: str = "") -> str:
+    """
+    List files and folders inside a specified directory.
+
+    :param directory_path: Absolute or relative directory path (defaults to user home directory ``"~"``).
+    :type directory_path: str
+    :return: Formatted list of subfolders and files with size or item counts.
+    :rtype: str
+
+    **Usage example**::
+
+        from tools.main import list_directory
+
+        contents = list_directory.invoke({"directory_path": "~/Videos"})
+        print(contents)
+    """
+    path_str = directory_path.strip()
+    target = Path(path_str).expanduser() if path_str else Path.home()
+    if not target.exists():
+        target = Path.home() / path_str
+        if not target.exists():
+            return f"Directory not found: '{directory_path}'."
+
+    if not target.is_dir():
+        return f"'{target}' is a file, not a directory."
+
+    try:
+        entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        visible = [e for e in entries if not e.name.startswith(".")]
+        if not visible:
+            return f"Directory '{target}' is empty."
+
+        lines = []
+        for e in visible[:50]:
+            if e.is_dir():
+                lines.append(f"📁 [DIR]  {e.name}/")
+            else:
+                size_mb = e.stat().st_size / (1024 * 1024)
+                if size_mb >= 1.0:
+                    lines.append(f"📄 [FILE] {e.name} ({size_mb:.1f} MB)")
+                else:
+                    lines.append(f"📄 [FILE] {e.name} ({e.stat().st_size / 1024:.1f} KB)")
+
+        total = len(visible)
+        return f"Contents of {target} ({total} items):\n" + "\n".join(lines)
+    except Exception as err:
+        return f"Error listing directory '{target}': {err}"
+
+
+@tool
+def read_file(file_path: str, max_lines: int = 100) -> str:
+    """
+    Read the textual content of a local file.
+
+    :param file_path: Path to the file to read.
+    :type file_path: str
+    :param max_lines: Maximum number of lines to read (defaults to 100).
+    :type max_lines: int
+    :return: Content of the file or error description.
+    :rtype: str
+
+    **Usage example**::
+
+        from tools.main import read_file
+
+        content = read_file.invoke({"file_path": "~/Documents/notes.txt"})
+        print(content)
+    """
+    target = Path(file_path.strip()).expanduser()
+    if not target.exists():
+        target = Path.home() / file_path.strip()
+        if not target.exists():
+            return f"File not found: '{file_path}'."
+
+    if target.is_dir():
+        return f"'{target}' is a directory, not a readable file. Use list_directory instead."
+
+    try:
+        with open(target, "r", encoding="utf-8", errors="replace") as f:
+            lines = [f.readline() for _ in range(max_lines)]
+        return "".join(lines).strip() or "(Empty file)"
+    except Exception as err:
+        return f"Error reading file '{target}': {err}"
+
+
+@tool
+def play_media(file_path: str, player: str = "vlc") -> str:
+    """
+    Play an audio or video media file with a media player (e.g. VLC).
+
+    :param file_path: Absolute or relative path to the media file to play.
+    :type file_path: str
+    :param player: Media player executable command to use (defaults to ``"vlc"``).
+    :type player: str
+    :return: Confirmation of media playback launch.
+    :rtype: str
+
+    **Usage example**::
+
+        from tools.main import play_media
+
+        res = play_media.invoke({"file_path": "/path/to/movie.mkv", "player": "vlc"})
+        print(res)
+    """
+    path_str = file_path.strip().strip("'\"")
+    target = Path(path_str).expanduser()
+    if not target.exists():
+        target = Path.home() / path_str
+        if not target.exists():
+            return f"Media file not found at '{file_path}'."
+
+    player_cmd = player.strip() or "vlc"
+    try:
+        subprocess.Popen(
+            [player_cmd, str(target)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return f"Playing '{target.name}' with {player_cmd}, Mr."
+    except FileNotFoundError:
+        try:
+            subprocess.Popen(
+                ["xdg-open", str(target)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return f"Playing '{target.name}' with default system player, Mr."
+        except Exception as err:
+            return f"Failed to launch media player: {err}"
+    except Exception as err:
+        return f"Error launching {player_cmd} for '{target.name}': {err}"
+
+
 ALL_TOOLS = [
     current_time,
     system_metrics,
@@ -271,4 +525,8 @@ ALL_TOOLS = [
     get_weather,
     manage_notes,
     open_app_or_url,
+    search_files,
+    list_directory,
+    read_file,
+    play_media,
 ]
