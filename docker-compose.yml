@@ -1,22 +1,54 @@
 services:
   searxng:
     image: docker.io/searxng/searxng:latest
-    container_name: jarvis-searxng
     ports:
       - "127.0.0.1:8888:8080"
     volumes:
-      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro,Z
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro,z
     environment:
       - SEARXNG_BASE_URL=http://127.0.0.1:8888/
     restart: unless-stopped
 
+  jarvis:
+    build:
+      context: .
+      dockerfile: ./compose/jarvis/Dockerfile
+    image: jarvis:latest
+    network_mode: host
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    group_add:
+      - audio
+    security_opt:
+      - label:disable
+    env_file:
+      - path: ./src/.env
+        required: false
+    environment:
+      - HOME=/home/jarvis
+      - USER=${USER:-jarvis}
+      - PYTHONPATH=/app/src
+      - PULSE_SERVER=unix:/run/user/pulse/native
+      - DISPLAY=${DISPLAY:-:0}
+      - QT_X11_NO_MITSHM=1
+    volumes:
+      - .:/app:z
+      - ${HOME}/.jarvis:/home/jarvis/.jarvis:z
+      - jarvis_whisper_cache:/home/jarvis/.cache/whisper
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/pulse:/run/user/pulse:ro
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    devices:
+      - /dev/snd:/dev/snd
+    stdin_open: true
+    tty: true
+    depends_on:
+      - searxng
+
   vllm:
     image: vllm/vllm-openai:latest
-    container_name: jarvis-vllm
     profiles:
       - vllm
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - huggingface-cache:/root/.cache/huggingface
     environment:
@@ -35,4 +67,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  jarvis_whisper_cache:
   huggingface-cache:

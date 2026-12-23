@@ -1,94 +1,59 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Go to the project root
-cd "$(dirname "$0")/.."
+source "$(dirname "$0")/_common.sh"
 
-PYTHON_VERSION="${PYTHON_VERSION:-3.14.6}"
-ENV_NAME="${ENV_NAME:-jarvis}"
-ENV_EXAMPLE="src/.env.example"
-ENV_FILE="src/.env"
+sync_env_file
+ensure_host_dirs
 
-# 1. Create or complete src/.env from src/.env.example without overwriting existing keys
-if [[ ! -f "$ENV_EXAMPLE" ]]; then
-    echo "Error: template file '$ENV_EXAMPLE' not found." >&2
-    exit 1
+if [[ "${1:-}" == "--local" ]]; then
+    shift
+
+    PYTHON_VERSION="${PYTHON_VERSION:-3.14.6}"
+    ENV_NAME="${ENV_NAME:-jarvis}"
+
+    # Verify pyenv and pyenv-virtualenv availability
+    if ! command -v pyenv >/dev/null 2>&1; then
+        echo "Error: 'pyenv' is not installed or not in PATH." >&2
+        exit 1
+    fi
+
+    if ! pyenv virtualenv --help >/dev/null 2>&1; then
+        echo "Error: 'pyenv-virtualenv' plugin is not installed." >&2
+        exit 1
+    fi
+
+    # Ensure pyenv virtualenv exists (skip creation if already present)
+    if pyenv prefix "$ENV_NAME" >/dev/null 2>&1; then
+        echo "Pyenv virtualenv '${ENV_NAME}' already exists ($(pyenv prefix "$ENV_NAME"))."
+    else
+        echo "Ensuring Python ${PYTHON_VERSION} is installed in pyenv..."
+        pyenv install -s "$PYTHON_VERSION"
+        echo "Creating pyenv virtualenv '${ENV_NAME}' (Python ${PYTHON_VERSION})..."
+        pyenv virtualenv "$PYTHON_VERSION" "$ENV_NAME"
+    fi
+
+    echo "Setting local pyenv version to '${ENV_NAME}' (.python-version)..."
+    pyenv local "$ENV_NAME"
+
+    # Install dependencies into the pyenv virtualenv
+    VENV_PYTHON="$(pyenv prefix "$ENV_NAME")/bin/python"
+    if [[ ! -x "$VENV_PYTHON" ]]; then
+        echo "Error: Python executable not found at '$VENV_PYTHON'." >&2
+        exit 1
+    fi
+
+    echo "Installing dependencies from pyproject.toml into '${ENV_NAME}'..."
+    if command -v uv >/dev/null 2>&1; then
+        uv pip install --python "$VENV_PYTHON" -r pyproject.toml
+    else
+        "$VENV_PYTHON" -m pip install --upgrade pip
+        DEPS="$("$VENV_PYTHON" -c 'import tomllib, pathlib; print("\n".join(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["dependencies"]))')"
+        printf '%s\n' "$DEPS" | xargs -r -d '\n' "$VENV_PYTHON" -m pip install
+    fi
+
+    echo "Local build complete. Active environment: $(pyenv version)"
+    exit 0
 fi
 
-if [[ ! -f "$ENV_FILE" ]]; then
-    cp "$ENV_EXAMPLE" "$ENV_FILE"
-    echo "Created '$ENV_FILE' from '$ENV_EXAMPLE'."
-else
-    python3 - "$ENV_EXAMPLE" "$ENV_FILE" <<'PYEOF'
-import pathlib, re, sys
-
-example_path = pathlib.Path(sys.argv[1])
-env_path = pathlib.Path(sys.argv[2])
-key_re = re.compile(r"^\s*#?\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
-
-existing_text = env_path.read_text(encoding="utf-8", errors="replace")
-existing_keys = {
-    m.group(1)
-    for line in existing_text.splitlines()
-    if (m := key_re.match(line))
-}
-
-missing_lines = []
-for line in example_path.read_text(encoding="utf-8", errors="replace").splitlines():
-    match = key_re.match(line)
-    if match and match.group(1) not in existing_keys:
-        missing_lines.append(line)
-        existing_keys.add(match.group(1))
-
-if not missing_lines:
-    print(f"'{env_path}' is already up to date with '{example_path}'.")
-else:
-    prefix = "" if (not existing_text or existing_text.endswith("\n")) else "\n"
-    block = f"{prefix}\n# Added automatically from {example_path}\n" + "\n".join(missing_lines) + "\n"
-    with env_path.open("a", encoding="utf-8") as handle:
-        handle.write(block)
-    print(f"Completed '{env_path}' with {len(missing_lines)} missing entry(ies) from '{example_path}'.")
-PYEOF
-fi
-
-# 2. Verify pyenv and pyenv-virtualenv availability
-if ! command -v pyenv >/dev/null 2>&1; then
-    echo "Error: 'pyenv' is not installed or not in PATH." >&2
-    exit 1
-fi
-
-if ! pyenv virtualenv --help >/dev/null 2>&1; then
-    echo "Error: 'pyenv-virtualenv' plugin is not installed." >&2
-    exit 1
-fi
-
-# 3. Ensure pyenv virtualenv exists (skip creation if already present)
-if pyenv prefix "$ENV_NAME" >/dev/null 2>&1; then
-    echo "Pyenv virtualenv '${ENV_NAME}' already exists ($(pyenv prefix "$ENV_NAME"))."
-else
-    echo "Ensuring Python ${PYTHON_VERSION} is installed in pyenv..."
-    pyenv install -s "$PYTHON_VERSION"
-    echo "Creating pyenv virtualenv '${ENV_NAME}' (Python ${PYTHON_VERSION})..."
-    pyenv virtualenv "$PYTHON_VERSION" "$ENV_NAME"
-fi
-
-echo "Setting local pyenv version to '${ENV_NAME}' (.python-version)..."
-pyenv local "$ENV_NAME"
-
-# 4. Install dependencies into the pyenv virtualenv
-VENV_PYTHON="$(pyenv prefix "$ENV_NAME")/bin/python"
-if [[ ! -x "$VENV_PYTHON" ]]; then
-    echo "Error: Python executable not found at '$VENV_PYTHON'." >&2
-    exit 1
-fi
-
-echo "Installing dependencies from pyproject.toml into '${ENV_NAME}'..."
-if command -v uv >/dev/null 2>&1; then
-    uv pip install --python "$VENV_PYTHON" -r pyproject.toml
-else
-    "$VENV_PYTHON" -m pip install --upgrade pip
-    DEPS="$("$VENV_PYTHON" -c 'import tomllib, pathlib; print("\n".join(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["dependencies"]))')"
-    printf '%s\n' "$DEPS" | xargs -r -d '\n' "$VENV_PYTHON" -m pip install
-fi
-
-echo "Build complete. Active environment: $(pyenv version)"
+docker compose "${COMPOSE_ARGS[@]}" build "$@"

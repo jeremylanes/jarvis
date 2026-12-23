@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+HOME_DIR="${HOME:-/home/jarvis}"
+RUNTIME_DIR="/tmp/jarvis-runtime-$(id -u)"
+mkdir -p "${HOME_DIR}/.jarvis" "${HOME_DIR}/.cache/whisper" "${RUNTIME_DIR}"
+chmod 0700 "${RUNTIME_DIR}"
+export XDG_RUNTIME_DIR="${RUNTIME_DIR}"
+
+exec "$@"

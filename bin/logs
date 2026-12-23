@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source "$(dirname "$0")/_common.sh"
+
+SERVICE="${1:-}"
+echo "Logs for ${SERVICE:-all services}..."
+docker compose "${COMPOSE_ARGS[@]}" logs -f "$@"

@@ -1,49 +1,99 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# Go to the project root
-cd "$(dirname "$0")/.."
+source "$(dirname "$0")/_common.sh"
 
-export PYTHONPATH=src
-export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+LOCAL_MODE=false
+FULL_MODE=false
+EXTRA_ARGS=()
 
-echo "Running J.A.R.V.I.S. unit test suite..."
-python3 -m unittest discover -s tests -p "test_*.py" -v
+for arg in "$@"; do
+    case "$arg" in
+        --local)
+            LOCAL_MODE=true
+            ;;
+        --full)
+            FULL_MODE=true
+            ;;
+        *)
+            EXTRA_ARGS+=("$arg")
+            ;;
+    esac
+done
 
-if [[ "${1:-}" == "--full" ]]; then
-    echo ""
-    echo "Running J.A.R.V.I.S. full acoustic & live HUD smoke tests..."
-    unset QT_QPA_PLATFORM
-    python3 -c "
+FULL_SMOKE_SCRIPT='
 from jarvis.hologram import JarvisHologram, attach_to_tts
 from jarvis.voice import VoiceEngine, load_whisper_model
 
-print('Testing Whisper CPU loading...')
-whisper_model = load_whisper_model('base', device='cpu')
-assert whisper_model is not None, 'Whisper model failed to load'
-assert str(whisper_model.device) == 'cpu', f'Whisper device is not CPU: {whisper_model.device}'
-print('Whisper CPU loading OK')
+print("Testing Whisper CPU loading...")
+whisper_model = load_whisper_model("base", device="cpu")
+assert whisper_model is not None, "Whisper model failed to load"
+assert str(whisper_model.device) == "cpu", f"Whisper device is not CPU: {whisper_model.device}"
+print("Whisper CPU loading OK")
 
-print('Testing VoiceEngine unified creation...')
-engine = VoiceEngine.create(whisper_model_name='base', whisper_device='cpu')
+print("Testing VoiceEngine unified creation...")
+engine = VoiceEngine.create(whisper_model_name="base", whisper_device="cpu")
 assert engine.voice is not None
 assert engine.recognizer is not None
 assert engine.whisper_model is not None
-print('VoiceEngine unified creation OK')
+print("VoiceEngine unified creation OK")
 
-print('Testing Hologram subprocess lifecycle...')
+print("Testing Hologram subprocess lifecycle...")
 holo = JarvisHologram()
 holo.start()
-holo.set_state('listening')
-holo.set_state('thinking')
-holo.set_state('speaking')
+holo.set_state("listening")
+holo.set_state("thinking")
+holo.set_state("speaking")
 holo.push_amplitude(0.6)
 holo.pulse(0.85)
 attach_to_tts(holo, engine)
 assert engine.hologram == holo
 holo.stop()
-print('Hologram lifecycle OK')
-"
+print("Hologram lifecycle OK")
+'
+
+if [[ "$LOCAL_MODE" == true ]]; then
+    echo "Running J.A.R.V.I.S. unit test suite locally..."
+    if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+        PYTHONPATH=src QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}" \
+            python3 -m unittest -v "${EXTRA_ARGS[@]}"
+    else
+        PYTHONPATH=src QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}" \
+            python3 -m unittest discover -s tests -p "test_*.py" -v
+    fi
+
+    if [[ "$FULL_MODE" == true ]]; then
+        echo ""
+        echo "Running J.A.R.V.I.S. full acoustic and live HUD smoke tests locally..."
+        PYTHONPATH=src python3 -c "$FULL_SMOKE_SCRIPT"
+    fi
+
+    echo "ALL LOCAL TESTS PASSED SUCCESSFULLY."
+    exit 0
 fi
 
-echo "ALL TESTS PASSED SUCCESSFULLY!"
+ensure_host_dirs
+
+run_in_container() {
+    if is_service_running "jarvis"; then
+        echo "Running tests in existing jarvis container..."
+        docker compose "${COMPOSE_ARGS[@]}" exec -T -e QT_QPA_PLATFORM=offscreen jarvis "$@"
+    else
+        echo "Starting new jarvis container for tests..."
+        docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps -T -e QT_QPA_PLATFORM=offscreen jarvis "$@"
+    fi
+}
+
+if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+    run_in_container python -m unittest -v "${EXTRA_ARGS[@]}"
+else
+    run_in_container python -m unittest discover -s tests -p "test_*.py" -v
+fi
+
+if [[ "$FULL_MODE" == true ]]; then
+    echo ""
+    echo "Running J.A.R.V.I.S. full acoustic and offscreen HUD smoke tests inside Docker..."
+    run_in_container python -c "$FULL_SMOKE_SCRIPT"
+fi
+
+echo "ALL DOCKER TESTS PASSED SUCCESSFULLY."

@@ -1,0 +1,44 @@
+# Version control and editor files
+.git
+.gitignore
+.git-claw.toml
+.idea
+.cz.yaml
+.pre-commit-config.yaml
+
+# Python environments and caches
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.venv
+
+# Secrets (never bake into container images)
+.env
+.env.*
+**/.env
+**/.env.*
+*.env
+**/*.env
+!.env.example
+!src/.env.example
+
+# Docker files
+docker-compose*
+Dockerfile
+.dockerignore
+
+# Heavy local acoustic models (mounted at runtime via .:/app)
+src/speech2text2speech/model
+
+# Local runtime artifacts and backups
+backups
+*.db
+*.db-wal
+*.db-shm
+*.log
+workspace

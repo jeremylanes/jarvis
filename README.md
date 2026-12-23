@@ -2,7 +2,7 @@
 
 **Just A Rather Very Intelligent System** — a local-first, voice-native personal AI operating system for Linux.
 
-J.A.R.V.I.S. combines offline speech recognition and neural voice synthesis, multi-provider LangGraph reasoning (local Ollama and Google Gemini), persistent SQLite memory, proactive scheduling and hardware monitoring, desktop and vision automation, and a transparent PySide6 holographic HUD.
+J.A.R.V.I.S. combines offline speech recognition and neural voice synthesis, multi-provider LangGraph reasoning (local Ollama and external cloud providers), persistent SQLite memory, proactive scheduling and hardware monitoring, desktop and vision automation, and a transparent PySide6 holographic HUD.
 
 ---
 
@@ -14,7 +14,7 @@ J.A.R.V.I.S. combines offline speech recognition and neural voice synthesis, mul
 | **Voice Pipeline** | Hybrid offline STT (real-time **Vosk** streaming + CPU **OpenAI Whisper** refinement to keep GPU VRAM free for LLMs) paired with sentence-pipelined **Piper ONNX** TTS, instant `Ctrl+C` barge-in interruption, anti-echo gating, and optional wake-word standby mode. |
 | **Holographic HUD** | Process-isolated transparent **PySide6 / Qt** desktop overlay with additive optical bloom across four live states (`idle`, `listening`, `thinking`, `speaking`), real-time 40 FPS audio RMS reactivity, radial event pulses, and right-click controls. |
 | **Memory and Proactive Daemons** | Persistent SQLite WAL fact store that learns user preferences (such as your default projects workspace), bounded conversation history, background countdown timers and natural-language reminders, and a low-overhead hardware watchdog (battery, RAM, and NVIDIA/sensor GPU temperature). |
-| **Linux OS Toolkit** | 13 unified tools covering live web search (DuckDuckGo + Google News RSS), webpage extraction, curated tech/world news, auto-geolocated weather, safe AST math, guarded bash execution, file management, full hardware diagnostics, desktop/media/clipboard control, and local multimodal screen vision (`qwen3-vl:8b`). |
+| **Linux OS Toolkit** | 13 unified tools covering live web search (local SearXNG + DuckDuckGo + Google News RSS), webpage extraction, curated tech/world news, auto-geolocated weather, safe AST math, guarded bash execution, file management, full hardware diagnostics, desktop/media/clipboard control, and local multimodal screen vision (`qwen3-vl:8b`). |
 
 ---
 
@@ -28,49 +28,45 @@ J.A.R.V.I.S. combines offline speech recognition and neural voice synthesis, mul
 
 ## Requirements
 
-- **OS**: Linux (Wayland or X11)
-- **Python**: 3.12+ managed with `uv`
-- **System libraries**: PortAudio and ALSA headers for microphone and audio playback
-- **Optional desktop utilities**: `spectacle` or `grim` (screen capture), `playerctl`, `brightnessctl`, `wl-clipboard` or `xclip`/`xsel`, `libnotify-bin` (`notify-send`), `vlc`
-- **LLM runtime**: Local [Ollama](https://ollama.com) server (recommended models: `ornith:9b` for reasoning, `qwen3-vl:8b` for vision) and/or a Google Gemini API key
-
-Install system dependencies on Debian/Ubuntu:
-
-```bash
-sudo apt-get install -y \
-  portaudio19-dev libasound2-dev \
-  playerctl brightnessctl wl-clipboard libnotify-bin
-```
+- **Docker Engine** and **Docker Compose** (primary runtime; provides an isolated Python 3.14, Qt/PySide6, audio, and SearXNG stack)
+- **OS**: Linux (X11 or Wayland with PulseAudio/PipeWire for microphone, speaker, and holographic HUD)
+- **LLM runtime**: Local [Ollama](https://ollama.com) server (recommended models: `ornith:9b` for reasoning, `qwen3-vl:8b` for vision) and/or an external provider API key in `src/.env`
+- **Optional for `--local` native mode**: `pyenv` with `pyenv-virtualenv`, `uv`, PortAudio/ALSA headers (`portaudio19-dev`, `libasound2-dev`), and optional desktop utilities (`spectacle` or `grim`, `playerctl`, `brightnessctl`, `wl-clipboard` or `xclip`/`xsel`, `libnotify-bin`, `vlc`)
 
 ---
 
-## Installation
+## Quick Start (Docker)
+
+1. Build the J.A.R.V.I.S. container image and initialize `src/.env` from `src/.env.example` (local acoustic models in `src/speech2text2speech/model` and `src/.env` are mounted at runtime, never baked into the image):
 
 ```bash
-uv sync
-source .venv/bin/activate
+./bin/build
 ```
 
-Pull the default local models in Ollama:
+2. Pull the default local models in Ollama (if using local inference):
 
 ```bash
 ollama pull ornith:9b
 ollama pull qwen3-vl:8b
 ```
 
-Start the local zero-API-key web search service (SearXNG in Docker):
+3. Start background services (local zero-API-key SearXNG web search):
 
 ```bash
 ./bin/up
 ```
 
-Optionally copy `src/.env.example` to `src/.env` to customize defaults (loaded automatically at startup — no shell `export` required).
+4. Launch J.A.R.V.I.S. (automatically ensures `searxng` is running, configures user-scoped X11 access, forwards audio, and connects directly to host Ollama at `127.0.0.1:11434` via host networking):
+
+```bash
+./bin/run
+```
 
 ---
 
 ## Usage
 
-Launch J.A.R.V.I.S. using the wrapper script in `bin/run`:
+### Docker Workflow (Default)
 
 ```bash
 # Default full stack (local Ollama + voice + hologram HUD + hardware watchdog)
@@ -85,6 +81,35 @@ Launch J.A.R.V.I.S. using the wrapper script in `bin/run`:
 # Headless terminal mode (no audio, HUD, or watchdog)
 ./bin/run --text-only --no-hud --no-watchdog
 ```
+
+### Native Host Workflow (`--local`)
+
+Docker provides full portability, dependency isolation, and a reproducible Python 3.14 + Qt/audio runtime. When you need direct host desktop integration (screen capture, active window focus, media players, screen brightness, and host clipboard utilities), use `--local` mode:
+
+```bash
+# Install system audio and desktop dependencies on Debian/Ubuntu
+sudo apt-get install -y \
+  portaudio19-dev libasound2-dev \
+  playerctl brightnessctl wl-clipboard libnotify-bin
+
+# Bootstrap the local pyenv virtualenv and install dependencies
+./bin/build --local
+
+# Run J.A.R.V.I.S. directly on the host
+./bin/run --local
+```
+
+### Script Reference (`bin/`)
+
+| Script | Description |
+| :--- | :--- |
+| `./bin/build` | Sync `src/.env` from `src/.env.example`, prepare `~/.jarvis`, and build Docker images. Pass `--local` to bootstrap the host `pyenv` virtualenv instead. |
+| `./bin/up` | Start background services (`searxng` by default). Additional arguments are passed directly to `docker compose up`. |
+| `./bin/run` | Start `searxng`, configure X11 access, and run interactive J.A.R.V.I.S. in Docker. Pass `--local` to run natively on the host. |
+| `./bin/test` | Run the unit test suite inside Docker. Supports `--full` (Whisper CPU, `VoiceEngine`, and offscreen HUD smoke checks) and `--local` (native host execution). |
+| `./bin/logs [service]` | Stream Docker Compose logs for all services or a specific service. |
+| `./bin/terminal [service]` | Open an interactive `/bin/bash` shell in a running or ephemeral container (defaults to `jarvis`). |
+| `./bin/down` | Stop and remove Docker Compose containers. |
 
 ### Interactive Commands
 
@@ -129,22 +154,29 @@ See `src/.env.example` for a complete template loaded automatically on startup.
 | `--notes-path` | `JARVIS_NOTES_PATH` | `~/.jarvis/notes.json` | JSON file path for quick notes |
 | `--max-history` | `JARVIS_MAX_HISTORY` | `30` | Maximum conversation messages retained |
 
-Local autonomous web search uses the Docker **SearXNG** container started with `./bin/up` (`SEARXNG_URL`, defaults to `http://127.0.0.1:8888`, zero API keys required) and falls back to local headless Chromium/Chrome rendering for JavaScript-heavy pages.
+Local autonomous web search uses the Docker **SearXNG** container started with `./bin/up` (`SEARXNG_URL`, defaults to `http://127.0.0.1:8888` on both host and Docker via `network_mode: host`, zero API keys required) and falls back to local headless Chromium/Chrome rendering for JavaScript-heavy pages.
 
 ---
 
 ## Testing
 
-Run the isolated offline unit test suite:
+Run the isolated offline unit test suite inside Docker (default):
 
 ```bash
 ./bin/test
 ```
 
-Run the full validation suite including Whisper CPU loading, Vosk/Piper acoustic initialization, and live hologram subprocess checks:
+Run the full Docker validation suite including Whisper CPU loading, `VoiceEngine` initialization, and offscreen PySide6 hologram lifecycle checks:
 
 ```bash
 ./bin/test --full
+```
+
+Run the unit or full test suite natively on the host:
+
+```bash
+./bin/test --local
+./bin/test --local --full
 ```
 
 ---

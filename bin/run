@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# Go to the project root
-cd "$(dirname "$0")/.."
+source "$(dirname "$0")/_common.sh"
 
-export PYTHONPATH=src
-exec python3 src/main.py "$@"
+if [[ "${1:-}" == "--local" ]]; then
+    shift
+    PYTHONPATH=src exec python3 src/main.py "$@"
+fi
+
+ensure_host_dirs
+docker compose "${COMPOSE_ARGS[@]}" up -d searxng
+
+if [[ -n "${DISPLAY:-}" ]] && command -v xhost >/dev/null 2>&1; then
+    xhost "+si:localuser:$(id -un)" >/dev/null 2>&1 || true
+fi
+
+exec docker compose "${COMPOSE_ARGS[@]}" run --rm jarvis python /app/src/main.py "$@"

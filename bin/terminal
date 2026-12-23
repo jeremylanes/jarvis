@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source "$(dirname "$0")/_common.sh"
+
+ensure_host_dirs
+
+SERVICE="${1:-jarvis}"
+shift 2>/dev/null || true
+
+SHELL_CMD=(sh -c 'if command -v bash >/dev/null 2>&1; then exec bash "$@"; else exec sh "$@"; fi' -- "$@")
+
+if is_service_running "$SERVICE"; then
+    echo "Opening a shell in the running service: ${SERVICE}..."
+    exec docker compose "${COMPOSE_ARGS[@]}" exec "$SERVICE" "${SHELL_CMD[@]}"
+else
+    echo "Starting a new container for service: ${SERVICE}..."
+    exec docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps "$SERVICE" "${SHELL_CMD[@]}"
+fi
