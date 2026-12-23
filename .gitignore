@@ -4,3 +4,4 @@
 *.json
 .directory
 .env
+.git-claw.toml
