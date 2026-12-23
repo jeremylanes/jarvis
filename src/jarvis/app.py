@@ -30,8 +30,9 @@ from jarvis.brain import (
     JarvisBrain,
     LLMProviderError,
     ModelManager,
-    list_gemini_models,
+    has_provider_key,
     list_ollama_models,
+    list_provider_models,
 )
 from jarvis.config import JarvisConfig
 from jarvis.hologram import JarvisHologram
@@ -427,7 +428,10 @@ class JarvisOS:
             rows = [
                 ("/help", "Display command reference"),
                 ("/status", "Show active engine, HUD, wake-word, watchdog, memory, and timers"),
-                ("/provider <ollama|gemini> [model]", "Switch LLM provider at runtime"),
+                (
+                    "/provider <name> [model]",
+                    "Switch LLM (ollama, gemini, claude, openai, openrouter, groq, mistral, deepseek)",
+                ),
                 ("/model <name>", "Switch model on the active provider"),
                 ("/models", "List installed Ollama models and supported Gemini models"),
                 ("/memory [list|forget <key>|clear]", "Inspect or manage persistent memory facts"),
@@ -458,7 +462,9 @@ class JarvisOS:
 
         if cmd == "/provider":
             if not args:
-                self.console.print("Usage: /provider <ollama|gemini> [model]")
+                self.console.print(
+                    "Usage: /provider <ollama|gemini|claude|openai|openrouter|groq|mistral|deepseek> [model]"
+                )
                 return True
             target_provider = args[0]
             target_model = args[1] if len(args) > 1 else None
@@ -487,9 +493,10 @@ class JarvisOS:
                 ollama_models = ", ".join(list_ollama_models()) or "none"
             except LLMProviderError as exc:
                 ollama_models = f"unavailable ({exc})"
-            gemini_models = ", ".join(list_gemini_models())
-            self.console.print(f"Ollama: {ollama_models}")
-            self.console.print(f"Gemini: {gemini_models}")
+            self.console.print(f"Ollama [local]: {ollama_models}")
+            for prov_name, models in list_provider_models().items():
+                key_tag = "key OK" if has_provider_key(prov_name) else "no key"
+                self.console.print(f"{prov_name.capitalize()} [{key_tag}]: {', '.join(models)}")
             return True
 
         if cmd == "/memory":

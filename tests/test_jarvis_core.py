@@ -65,7 +65,10 @@ class TestJarvisConfig(unittest.TestCase):
             assert cfg.active_model() == "ornith:9b"
         """
         cfg = JarvisConfig()
-        self.assertEqual(VALID_PROVIDERS, ("ollama", "gemini"))
+        self.assertEqual(
+            VALID_PROVIDERS,
+            ("ollama", "gemini", "claude", "openai", "openrouter", "groq", "mistral", "deepseek"),
+        )
         self.assertEqual(cfg.provider, "ollama")
         self.assertEqual(cfg.active_model(), "ornith:9b")
         self.assertEqual(cfg.ollama_num_ctx, 16384)
@@ -82,6 +85,50 @@ class TestJarvisConfig(unittest.TestCase):
         self.assertEqual(gemini_cfg.active_model(), "gemini-2.5-flash")
         gemini_cfg.validate()
 
+    def test_external_providers_config_aliases_and_auto_detection(self) -> None:
+        """Verify provider aliases, per-provider env models, and JARVIS_PROVIDER=auto detection.
+
+        :return: None.
+        :rtype: None
+
+        **Usage example**::
+
+            cfg = JarvisConfig.from_env_and_args([], env={"JARVIS_PROVIDER": "chatgpt"})
+            assert cfg.provider == "openai"
+        """
+        cfg_chatgpt = JarvisConfig.from_env_and_args([], env={"JARVIS_PROVIDER": "chatgpt"})
+        self.assertEqual(cfg_chatgpt.provider, "openai")
+        self.assertEqual(cfg_chatgpt.active_model(), "gpt-4o-mini")
+
+        cfg_anthropic = JarvisConfig.from_env_and_args(
+            [],
+            env={"JARVIS_PROVIDER": "anthropic", "JARVIS_CLAUDE_MODEL": "claude-opus-4-1"},
+        )
+        self.assertEqual(cfg_anthropic.provider, "claude")
+        self.assertEqual(cfg_anthropic.active_model(), "claude-opus-4-1")
+
+        cfg_auto_claude = JarvisConfig.from_env_and_args(
+            [],
+            env={"JARVIS_PROVIDER": "auto", "ANTHROPIC_API_KEY": "sk-ant-demo"},
+        )
+        self.assertEqual(cfg_auto_claude.provider, "claude")
+
+        cfg_auto_openai = JarvisConfig.from_env_and_args(
+            [],
+            env={"JARVIS_PROVIDER": "auto", "OPENAI_API_KEY": "sk-demo"},
+        )
+        self.assertEqual(cfg_auto_openai.provider, "openai")
+
+        cfg_auto_fallback = JarvisConfig.from_env_and_args([], env={"JARVIS_PROVIDER": "auto"})
+        self.assertEqual(cfg_auto_fallback.provider, "ollama")
+
+        cfg_groq = JarvisConfig.from_env_and_args(
+            [],
+            env={"JARVIS_PROVIDER": "groq", "JARVIS_MODEL": "llama-3.3-70b-versatile"},
+        )
+        self.assertEqual(cfg_groq.provider, "groq")
+        self.assertEqual(cfg_groq.active_model(), "llama-3.3-70b-versatile")
+
     def test_validation_rejects_invalid_values(self) -> None:
         """Verify :meth:`JarvisConfig.validate` raises ValueError on invalid fields.
 
@@ -93,7 +140,7 @@ class TestJarvisConfig(unittest.TestCase):
             JarvisConfig(provider="unknown").validate()
         """
         invalid_configs = [
-            JarvisConfig(provider="openai"),
+            JarvisConfig(provider="unknown_provider"),
             JarvisConfig(ollama_model="   "),
             JarvisConfig(temperature=-0.1),
             JarvisConfig(temperature=2.5),
@@ -723,6 +770,64 @@ class TestBrainAndModelManager(unittest.TestCase):
         with patch("jarvis.brain.requests.get", side_effect=requests.ConnectionError("down")):
             with self.assertRaises(LLMProviderError):
                 list_ollama_models("http://127.0.0.1:11434")
+
+    def test_create_llm_supports_claude_openai_and_compatible_providers(self) -> None:
+        """Verify create_llm supports Claude, OpenAI/ChatGPT, and OpenAI-compatible APIs via env keys.
+
+        :return: None.
+        :rtype: None
+
+        **Usage example**::
+
+            # Executed via unittest runner
+            pass
+        """
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-test"}, clear=True):
+            with patch("langchain_anthropic.ChatAnthropic") as mock_claude:
+                mock_claude.return_value = MagicMock(name="claude_instance")
+                llm = create_llm("anthropic", "claude-sonnet-4-5", temperature=0.3)
+                self.assertIs(llm, mock_claude.return_value)
+                mock_claude.assert_called_once_with(
+                    model="claude-sonnet-4-5",
+                    temperature=0.3,
+                    api_key="sk-ant-test",
+                )
+
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(LLMProviderError):
+                create_llm("claude", "claude-sonnet-4-5")
+
+        with patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "sk-openai-test", "OPENAI_BASE_URL": "https://custom.api/v1"},
+            clear=True,
+        ):
+            with patch("langchain_openai.ChatOpenAI") as mock_openai:
+                mock_openai.return_value = MagicMock(name="openai_instance")
+                llm = create_llm("chatgpt", "gpt-4o", temperature=0.5)
+                self.assertIs(llm, mock_openai.return_value)
+                mock_openai.assert_called_once_with(
+                    model="gpt-4o",
+                    temperature=0.5,
+                    api_key="sk-openai-test",
+                    base_url="https://custom.api/v1",
+                )
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk-test"}, clear=True):
+            with patch("langchain_openai.ChatOpenAI") as mock_openai:
+                mock_openai.return_value = MagicMock(name="groq_instance")
+                llm = create_llm("groq", "llama-3.3-70b-versatile", temperature=0.2)
+                self.assertIs(llm, mock_openai.return_value)
+                mock_openai.assert_called_once_with(
+                    model="llama-3.3-70b-versatile",
+                    temperature=0.2,
+                    api_key="gsk-test",
+                    base_url="https://api.groq.com/openai/v1",
+                )
+
+        mgr = ModelManager(provider="ollama", llm_factory=lambda **kw: kw)
+        self.assertEqual(mgr.switch(provider="chatgpt"), ("openai", "gpt-4o-mini"))
+        self.assertEqual(mgr.switch(provider="anthropic"), ("claude", "claude-sonnet-4-5"))
 
     def test_model_manager_lazy_and_transactional_switch(self) -> None:
         """Verify lazy loading and full rollback when switch fails.

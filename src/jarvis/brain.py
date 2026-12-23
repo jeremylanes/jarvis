@@ -34,11 +34,29 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 
-from jarvis.config import VALID_PROVIDERS
+from jarvis.config import DEFAULT_PROVIDER_MODELS, VALID_PROVIDERS, normalize_provider
 from jarvis.memory import MemoryStore
 
 DEFAULT_GEMINI_MODELS: tuple[str, ...] = ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
-_DEFAULT_OLLAMA_MODEL = "ornith:9b"
+DEFAULT_CLAUDE_MODELS: tuple[str, ...] = ("claude-sonnet-4-5", "claude-opus-4-1", "claude-3-5-haiku-latest")
+DEFAULT_OPENAI_MODELS: tuple[str, ...] = ("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o4-mini")
+PROVIDER_MODEL_CATALOG: dict[str, tuple[str, ...]] = {
+    "gemini": DEFAULT_GEMINI_MODELS,
+    "claude": DEFAULT_CLAUDE_MODELS,
+    "openai": DEFAULT_OPENAI_MODELS,
+    "openrouter": ("openai/gpt-4o-mini", "anthropic/claude-sonnet-4", "google/gemini-2.5-flash"),
+    "groq": ("llama-3.3-70b-versatile", "qwen/qwen3-32b"),
+    "mistral": ("mistral-large-latest", "mistral-small-latest"),
+    "deepseek": ("deepseek-chat", "deepseek-reasoner"),
+}
+_OPENAI_COMPAT_SPECS: dict[str, tuple[tuple[str, ...], str | None]] = {
+    "openai": (("OPENAI_API_KEY", "CHATGPT_API_KEY"), None),
+    "openrouter": (("OPENROUTER_API_KEY",), "https://openrouter.ai/api/v1"),
+    "groq": (("GROQ_API_KEY",), "https://api.groq.com/openai/v1"),
+    "mistral": (("MISTRAL_API_KEY",), "https://api.mistral.ai/v1"),
+    "deepseek": (("DEEPSEEK_API_KEY",), "https://api.deepseek.com/v1"),
+}
+_DEFAULT_OLLAMA_MODEL = DEFAULT_PROVIDER_MODELS["ollama"]
 _DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 _DEFAULT_RECURSION_LIMIT = 24
 _MAX_CHECKPOINT_CHARS = 32_000
@@ -99,7 +117,7 @@ def create_llm(
 
         llm = create_llm("ollama", "ornith:9b", temperature=0.4)
     """
-    norm_provider = provider.strip().lower()
+    norm_provider = normalize_provider(provider)
     norm_model = model.strip()
     if norm_provider not in VALID_PROVIDERS:
         raise LLMProviderError(f"Unsupported LLM provider {provider!r}; expected one of {VALID_PROVIDERS}")
@@ -125,21 +143,72 @@ def create_llm(
         except Exception as exc:
             raise LLMProviderError(f"Failed to initialize Ollama model {norm_model!r}: {exc}") from exc
 
-    api_key = (os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip()
+    if norm_provider == "gemini":
+        api_key = (os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip()
+        if not api_key:
+            raise LLMProviderError("Missing GOOGLE_API_KEY or GEMINI_API_KEY environment variable for Gemini provider")
+        try:
+            from langchain_google_genai import ChatGoogleGenerativeAI
+        except ImportError as exc:
+            raise LLMProviderError("Package 'langchain-google-genai' is not installed") from exc
+        try:
+            return ChatGoogleGenerativeAI(
+                model=norm_model,
+                temperature=temperature,
+                google_api_key=api_key,
+            )
+        except Exception as exc:
+            raise LLMProviderError(f"Failed to initialize Gemini model {norm_model!r}: {exc}") from exc
+
+    if norm_provider == "claude":
+        api_key = (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_API_KEY") or "").strip()
+        if not api_key:
+            raise LLMProviderError(
+                "Missing ANTHROPIC_API_KEY or CLAUDE_API_KEY environment variable for Claude provider"
+            )
+        try:
+            from langchain_anthropic import ChatAnthropic
+        except ImportError as exc:
+            raise LLMProviderError("Package 'langchain-anthropic' is not installed") from exc
+        try:
+            return ChatAnthropic(
+                model=norm_model,
+                temperature=temperature,
+                api_key=api_key,
+            )
+        except Exception as exc:
+            raise LLMProviderError(f"Failed to initialize Claude model {norm_model!r}: {exc}") from exc
+
+    key_names, default_base_url = _OPENAI_COMPAT_SPECS[norm_provider]
+    api_key = next(
+        ((os.environ.get(name) or "").strip() for name in key_names if (os.environ.get(name) or "").strip()),
+        "",
+    )
     if not api_key:
-        raise LLMProviderError("Missing GOOGLE_API_KEY or GEMINI_API_KEY environment variable for Gemini provider")
+        joined = " or ".join(key_names)
+        raise LLMProviderError(f"Missing {joined} environment variable for {norm_provider} provider")
     try:
-        from langchain_google_genai import ChatGoogleGenerativeAI
+        from langchain_openai import ChatOpenAI
     except ImportError as exc:
-        raise LLMProviderError("Package 'langchain-google-genai' is not installed") from exc
+        raise LLMProviderError("Package 'langchain-openai' is not installed") from exc
+
+    env_base_url = (
+        os.environ.get(f"{norm_provider.upper()}_BASE_URL")
+        or (os.environ.get("OPENAI_BASE_URL") if norm_provider == "openai" else "")
+        or ""
+    ).strip()
+    base_url = env_base_url or default_base_url
+    kwargs: dict[str, Any] = {
+        "model": norm_model,
+        "temperature": temperature,
+        "api_key": api_key,
+    }
+    if base_url:
+        kwargs["base_url"] = base_url
     try:
-        return ChatGoogleGenerativeAI(
-            model=norm_model,
-            temperature=temperature,
-            google_api_key=api_key,
-        )
+        return ChatOpenAI(**kwargs)
     except Exception as exc:
-        raise LLMProviderError(f"Failed to initialize Gemini model {norm_model!r}: {exc}") from exc
+        raise LLMProviderError(f"Failed to initialize {norm_provider} model {norm_model!r}: {exc}") from exc
 
 
 def list_ollama_models(base_url: str | None = None, timeout: float = 3.0) -> list[str]:
@@ -187,6 +256,45 @@ def list_gemini_models() -> list[str]:
         assert "gemini-2.5-flash" in list_gemini_models()
     """
     return list(DEFAULT_GEMINI_MODELS)
+
+
+def list_provider_models() -> dict[str, list[str]]:
+    """Return curated model catalogs for all supported external AI providers.
+
+    :return: Mapping of provider identifier to curated model name list.
+    :rtype: dict[str, list[str]]
+
+    **Usage example**::
+
+        catalog = list_provider_models()
+        assert "claude" in catalog and "openai" in catalog
+    """
+    return {name: list(models) for name, models in PROVIDER_MODEL_CATALOG.items()}
+
+
+def has_provider_key(provider: str) -> bool:
+    """Return whether an API token is configured in the environment for ``provider``.
+
+    :param provider: Provider identifier.
+    :type provider: str
+    :return: ``True`` for local ``ollama`` or when an API key env var is non-empty.
+    :rtype: bool
+
+    **Usage example**::
+
+        assert has_provider_key("ollama") is True
+    """
+    norm = normalize_provider(provider)
+    if norm == "ollama":
+        return True
+    if norm == "gemini":
+        return bool((os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip())
+    if norm == "claude":
+        return bool((os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_API_KEY") or "").strip())
+    spec = _OPENAI_COMPAT_SPECS.get(norm)
+    if spec is None:
+        return False
+    return any(bool((os.environ.get(key) or "").strip()) for key in spec[0])
 
 
 def extract_message_text(content: object) -> str:
@@ -399,7 +507,7 @@ class ModelManager:
             mgr = ModelManager(provider="gemini")
             assert mgr.model == "gemini-2.5-flash"
         """
-        norm_provider = provider.strip().lower()
+        norm_provider = normalize_provider(provider)
         if norm_provider not in VALID_PROVIDERS:
             raise LLMProviderError(f"Unsupported LLM provider {provider!r}; expected one of {VALID_PROVIDERS}")
         self._lock = threading.RLock()
@@ -425,7 +533,8 @@ class ModelManager:
 
             assert ModelManager._default_model_for("gemini") == "gemini-2.5-flash"
         """
-        return DEFAULT_GEMINI_MODELS[0] if provider == "gemini" else _DEFAULT_OLLAMA_MODEL
+        norm = normalize_provider(provider)
+        return DEFAULT_PROVIDER_MODELS.get(norm, _DEFAULT_OLLAMA_MODEL)
 
     @property
     def provider(self) -> str:
@@ -533,7 +642,7 @@ class ModelManager:
             assert mgr.switch(provider="gemini", model="gemini-2.5-pro") == ("gemini", "gemini-2.5-pro")
         """
         with self._lock:
-            next_provider = self._provider if provider is None else provider.strip().lower()
+            next_provider = self._provider if provider is None else normalize_provider(provider)
             if next_provider not in VALID_PROVIDERS:
                 raise LLMProviderError(f"Unsupported LLM provider {provider!r}; expected one of {VALID_PROVIDERS}")
             if model is not None:

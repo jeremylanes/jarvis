@@ -20,9 +20,81 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-VALID_PROVIDERS: tuple[str, ...] = ("ollama", "gemini")
+VALID_PROVIDERS: tuple[str, ...] = (
+    "ollama",
+    "gemini",
+    "claude",
+    "openai",
+    "openrouter",
+    "groq",
+    "mistral",
+    "deepseek",
+)
+PROVIDER_ALIASES: dict[str, str] = {
+    "anthropic": "claude",
+    "chatgpt": "openai",
+}
+DEFAULT_PROVIDER_MODELS: dict[str, str] = {
+    "ollama": "ornith:9b",
+    "gemini": "gemini-2.5-flash",
+    "claude": "claude-sonnet-4-5",
+    "openai": "gpt-4o-mini",
+    "openrouter": "openai/gpt-4o-mini",
+    "groq": "llama-3.3-70b-versatile",
+    "mistral": "mistral-large-latest",
+    "deepseek": "deepseek-chat",
+}
+_AUTO_PROVIDER_ENV_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("gemini", ("GOOGLE_API_KEY", "GEMINI_API_KEY")),
+    ("claude", ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY")),
+    ("openai", ("OPENAI_API_KEY", "CHATGPT_API_KEY")),
+    ("openrouter", ("OPENROUTER_API_KEY",)),
+    ("groq", ("GROQ_API_KEY",)),
+    ("mistral", ("MISTRAL_API_KEY",)),
+    ("deepseek", ("DEEPSEEK_API_KEY",)),
+)
 _TRUE_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES: frozenset[str] = frozenset({"0", "false", "no", "off"})
+
+
+def normalize_provider(raw: str) -> str:
+    """Normalize a provider identifier and resolve friendly aliases.
+
+    Maps ``"anthropic"`` to ``"claude"`` and ``"chatgpt"`` to ``"openai"``.
+
+    :param raw: Raw provider name from CLI, environment, or tool argument.
+    :type raw: str
+    :return: Normalized canonical provider name.
+    :rtype: str
+
+    **Usage example**::
+
+        assert normalize_provider("ChatGPT") == "openai"
+        assert normalize_provider("anthropic") == "claude"
+    """
+    cleaned = raw.strip().lower()
+    return PROVIDER_ALIASES.get(cleaned, cleaned)
+
+
+def detect_provider_from_env(env: Mapping[str, str]) -> str:
+    """Auto-select the first external provider with a configured token, or ``"ollama"``.
+
+    :param env: Environment variable mapping.
+    :type env: Mapping[str, str]
+    :return: Canonical provider identifier.
+    :rtype: str
+
+    **Usage example**::
+
+        assert detect_provider_from_env({"ANTHROPIC_API_KEY": "sk-ant-1"}) == "claude"
+        assert detect_provider_from_env({}) == "ollama"
+    """
+    for provider_name, keys in _AUTO_PROVIDER_ENV_KEYS:
+        if any((env.get(key) or "").strip() for key in keys):
+            return provider_name
+    return "ollama"
+
+
 _SRC_DIR: Path = Path(__file__).resolve().parent.parent
 _DEFAULT_ENV_FILES: tuple[Path, ...] = (_SRC_DIR / ".env", _SRC_DIR.parent / ".env")
 
@@ -169,8 +241,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         parser = _build_arg_parser()
         ns = parser.parse_args(["--no-hud"])
     """
+    provider_choices = (*VALID_PROVIDERS, *PROVIDER_ALIASES.keys(), "auto")
     parser = argparse.ArgumentParser(prog="jarvis", description="J.A.R.V.I.S. personal AI assistant")
-    parser.add_argument("--provider", choices=VALID_PROVIDERS, default=None, help="Active LLM provider")
+    parser.add_argument("--provider", choices=provider_choices, default=None, help="Active LLM provider")
     parser.add_argument("--model", default=None, help="Model name for the active provider")
     parser.add_argument("--temperature", type=float, default=None, help="LLM sampling temperature (0.0-2.0)")
     parser.add_argument("--wake-word", default=None, help="Primary wake word phrase")
@@ -262,8 +335,14 @@ class JarvisConfig:
     """
 
     provider: str = "ollama"
-    ollama_model: str = "ornith:9b"
-    gemini_model: str = "gemini-2.5-flash"
+    ollama_model: str = DEFAULT_PROVIDER_MODELS["ollama"]
+    gemini_model: str = DEFAULT_PROVIDER_MODELS["gemini"]
+    claude_model: str = DEFAULT_PROVIDER_MODELS["claude"]
+    openai_model: str = DEFAULT_PROVIDER_MODELS["openai"]
+    openrouter_model: str = DEFAULT_PROVIDER_MODELS["openrouter"]
+    groq_model: str = DEFAULT_PROVIDER_MODELS["groq"]
+    mistral_model: str = DEFAULT_PROVIDER_MODELS["mistral"]
+    deepseek_model: str = DEFAULT_PROVIDER_MODELS["deepseek"]
     temperature: float = 0.4
     ollama_num_ctx: int = 16384
     ollama_reasoning: bool = False
@@ -292,11 +371,28 @@ class JarvisConfig:
             cfg = JarvisConfig(provider="gemini")
             assert cfg.active_model() == "gemini-2.5-flash"
         """
-        if self.provider == "ollama":
-            return self.ollama_model
-        if self.provider == "gemini":
-            return self.gemini_model
+        norm = normalize_provider(self.provider)
+        attr_name = f"{norm}_model"
+        if norm in VALID_PROVIDERS and hasattr(self, attr_name):
+            return str(getattr(self, attr_name))
         raise ValueError(f"Invalid provider {self.provider!r}; expected one of {VALID_PROVIDERS}")
+
+    def _set_model_for_provider(self, provider: str, model_name: str) -> None:
+        """Assign ``model_name`` to the field matching ``provider``.
+
+        :param provider: Canonical provider identifier.
+        :type provider: str
+        :param model_name: Non-empty model name.
+        :type model_name: str
+
+        **Usage example**::
+
+            cfg = JarvisConfig()
+            cfg._set_model_for_provider("claude", "claude-sonnet-4-5")
+        """
+        attr_name = f"{normalize_provider(provider)}_model"
+        if hasattr(self, attr_name):
+            setattr(self, attr_name, model_name)
 
     def validate(self) -> None:
         """Validate all configuration fields and raise on invalid state.
@@ -366,16 +462,18 @@ class JarvisConfig:
         cfg = cls()
 
         if raw := source.get("JARVIS_PROVIDER"):
-            cfg.provider = raw.strip().lower()
-        if raw := source.get("JARVIS_OLLAMA_MODEL"):
-            cfg.ollama_model = raw.strip()
-        if raw := source.get("JARVIS_GEMINI_MODEL"):
-            cfg.gemini_model = raw.strip()
+            norm_prov = normalize_provider(raw)
+            cfg.provider = detect_provider_from_env(source) if norm_prov == "auto" else norm_prov
+        for prov_name in VALID_PROVIDERS:
+            env_key = f"JARVIS_{prov_name.upper()}_MODEL"
+            if raw := source.get(env_key):
+                cfg._set_model_for_provider(prov_name, raw.strip())
+        if raw := source.get("JARVIS_ANTHROPIC_MODEL"):
+            cfg.claude_model = raw.strip()
+        if raw := source.get("JARVIS_CHATGPT_MODEL"):
+            cfg.openai_model = raw.strip()
         if raw := source.get("JARVIS_MODEL"):
-            if cfg.provider == "gemini":
-                cfg.gemini_model = raw.strip()
-            else:
-                cfg.ollama_model = raw.strip()
+            cfg._set_model_for_provider(cfg.provider, raw.strip())
         if raw := source.get("JARVIS_TEMPERATURE"):
             cfg.temperature = _parse_float(raw, "JARVIS_TEMPERATURE")
         if raw := source.get("JARVIS_OLLAMA_NUM_CTX"):
@@ -412,13 +510,10 @@ class JarvisConfig:
         args = _build_arg_parser().parse_args(None if argv is None else list(argv))
 
         if args.provider is not None:
-            cfg.provider = args.provider
+            norm_cli = normalize_provider(args.provider)
+            cfg.provider = detect_provider_from_env(source) if norm_cli == "auto" else norm_cli
         if args.model is not None:
-            model_name = args.model.strip()
-            if cfg.provider == "gemini":
-                cfg.gemini_model = model_name
-            else:
-                cfg.ollama_model = model_name
+            cfg._set_model_for_provider(cfg.provider, args.model.strip())
         if args.temperature is not None:
             cfg.temperature = args.temperature
         if args.wake_word is not None:

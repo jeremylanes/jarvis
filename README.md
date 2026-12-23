@@ -10,7 +10,7 @@ J.A.R.V.I.S. combines offline speech recognition and neural voice synthesis, mul
 
 | Domain | Capabilities |
 | :--- | :--- |
-| **Reasoning Engine** | Multi-provider LLM backend supporting local **Ollama** (`ornith:9b` by default) and **Google Gemini** (`gemini-2.5-flash`, `gemini-2.5-pro`) with live transactional hot-switching, LangGraph checkpoint persistence, automatic context-overflow protection, and per-turn research budgets. |
+| **Reasoning Engine** | Multi-provider LLM backend supporting local **Ollama** (`ornith:9b` by default) and external AI providers (**Google Gemini**, **Anthropic Claude**, **OpenAI ChatGPT**, **OpenRouter**, **Groq**, **Mistral**, **DeepSeek**, or any OpenAI-compatible `OPENAI_BASE_URL`) configured purely via `src/.env`, with live hot-switching, LangGraph checkpoint persistence, automatic context-overflow protection, and per-turn research budgets. |
 | **Voice Pipeline** | Hybrid offline STT (real-time **Vosk** streaming + CPU **OpenAI Whisper** refinement to keep GPU VRAM free for LLMs) paired with sentence-pipelined **Piper ONNX** TTS, instant `Ctrl+C` barge-in interruption, anti-echo gating, and optional wake-word standby mode. |
 | **Holographic HUD** | Process-isolated transparent **PySide6 / Qt** desktop overlay with additive optical bloom across four live states (`idle`, `listening`, `thinking`, `speaking`), real-time 40 FPS audio RMS reactivity, radial event pulses, and right-click controls. |
 | **Memory and Proactive Daemons** | Persistent SQLite WAL fact store that learns user preferences (such as your default projects workspace), bounded conversation history, background countdown timers and natural-language reminders, and a low-overhead hardware watchdog (battery, RAM, and NVIDIA/sensor GPU temperature). |
@@ -94,7 +94,7 @@ Slash commands can be typed at any prompt:
 | :--- | :--- |
 | `/help` | Display the interactive command reference |
 | `/status` | Show active provider, model, HUD, wake-word, watchdog, memory, timer, and history status |
-| `/provider <ollama\|gemini> [model]` | Switch LLM provider live at runtime without restarting |
+| `/provider <name> [model]` | Switch LLM provider live (`ollama`, `gemini`, `claude`, `openai`, `openrouter`, `groq`, `mistral`, `deepseek`) |
 | `/model <name>` | Switch model on the active provider |
 | `/models` | List installed Ollama models and supported Gemini models |
 | `/memory [list\|forget <key>\|clear]` | Inspect or manage persistent long-term facts |
@@ -113,8 +113,8 @@ See `src/.env.example` for a complete template loaded automatically on startup.
 
 | CLI Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--provider` | `JARVIS_PROVIDER` | `ollama` | Active LLM provider (`ollama` or `gemini`) |
-| `--model` | `JARVIS_MODEL` | `ornith:9b` / `gemini-2.5-flash` | Model identifier for the active provider |
+| `--provider` | `JARVIS_PROVIDER` | `ollama` | Active LLM provider (`ollama`, `gemini`, `claude`, `openai`, `openrouter`, `groq`, `mistral`, `deepseek`, or `auto`) |
+| `--model` | `JARVIS_MODEL` | provider default | Model identifier for the active provider (or per-provider `JARVIS_<PROVIDER>_MODEL`) |
 | `--temperature` | `JARVIS_TEMPERATURE` | `0.4` | Sampling temperature (`0.0` to `2.0`) |
 | `--reasoning` | `JARVIS_OLLAMA_REASONING` | `false` | Enable Ollama native reasoning mode |
 | `--wake-word` | `JARVIS_WAKE_WORD` | `jarvis` | Primary wake phrase |

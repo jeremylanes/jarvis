@@ -2304,7 +2304,10 @@ def create_jarvis_tools(
     def switch_ai_model(provider: str, model: str = "") -> str:
         """Transactionally switch the active LLM provider or model at runtime.
 
-        :param provider: Target provider name (e.g. ``"ollama"`` or ``"gemini"``).
+        Supported providers: ``ollama``, ``gemini``, ``claude`` (``anthropic``),
+        ``openai`` (``chatgpt``), ``openrouter``, ``groq``, ``mistral``, ``deepseek``.
+
+        :param provider: Target provider name.
         :type provider: str
         :param model: Optional specific model name; blank uses provider default.
         :type model: str
@@ -2313,7 +2316,7 @@ def create_jarvis_tools(
 
         **Usage example**::
 
-            switch_ai_model.invoke({"provider": "gemini", "model": "gemini-2.5-flash"})
+            switch_ai_model.invoke({"provider": "claude", "model": "claude-sonnet-4-5"})
         """
         clean_provider = (provider or "").strip().lower()
         if not clean_provider:
