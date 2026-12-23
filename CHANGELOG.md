@@ -1,3 +1,10 @@
+## [v0.4.0] - 2026-12-23
+
+### Features
+
+- **docker**: dockerize J.A.R.V.I.S. with compose/jarvis stack and tune-style bin scripts
+- **brain**: add multi-provider external AI support via src/.env and bin/build bootstrap
+
 ## [v0.3.0] - 2026-12-23
 
 ### Features
