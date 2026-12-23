@@ -1,3 +1,13 @@
+## [v0.3.0] - 2026-12-23
+
+### Features
+
+- **search**: add zero-key local Docker SearXNG and headless browser webpage fallback
+
+### Other Changes
+
+- **agent**: add agent.md defining engineering philosophy, Python Zen, and MCU ethos
+
 ## [v0.2.0] - 2026-12-23
 
 ### Features
