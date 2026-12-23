@@ -110,6 +110,41 @@ class TestJarvisConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cfg.validate()
 
+    def test_load_env_file_parses_values_without_overriding_shell(self) -> None:
+        """Verify load_env_file loads key-value pairs while preserving existing env vars.
+
+        :return: None.
+        :rtype: None
+
+        **Usage example**::
+
+            # Executed via unittest runner
+            pass
+        """
+        from jarvis.config import load_env_file
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sample = Path(tmpdir) / "runtime_settings.txt"
+            sample.write_text(
+                "# Comment line\n"
+                "GOOGLE_API_KEY=\"quoted-key\"\n"
+                "TAVILY_API_KEY='single-quoted'\n"
+                "SEARXNG_URL=http://localhost:8888\n"
+                "export BRAVE_API_KEY=brave-val\n"
+                "JARVIS_PROVIDER=gemini\n"
+                "INVALID_LINE_WITHOUT_EQUALS\n",
+                encoding="utf-8",
+            )
+            target: dict[str, str] = {"JARVIS_PROVIDER": "ollama"}
+            loaded = load_env_file(sample, target_env=target)
+
+        self.assertEqual(loaded, 4)
+        self.assertEqual(target["GOOGLE_API_KEY"], "quoted-key")
+        self.assertEqual(target["TAVILY_API_KEY"], "single-quoted")
+        self.assertEqual(target["SEARXNG_URL"], "http://localhost:8888")
+        self.assertEqual(target["BRAVE_API_KEY"], "brave-val")
+        self.assertEqual(target["JARVIS_PROVIDER"], "ollama")
+
     def test_from_env_and_args_precedence(self) -> None:
         """Verify CLI flags override environment variables and defaults.
 

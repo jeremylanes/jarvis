@@ -8,6 +8,7 @@ Covers all helper functions, security guards, and all 13 LangChain tools with
     PYTHONPATH=src python3 -m unittest tests.test_jarvis_tools -v
 """
 
+import os
 import subprocess
 import tempfile
 import unittest
@@ -527,6 +528,7 @@ class TestJarvisToolkit(unittest.TestCase):
         ]
 
         with (
+            patch.dict(os.environ, {"SEARXNG_URL": "off"}, clear=False),
             patch("jarvis.tools.requests.get", return_value=_make_response(ddg_html)) as mock_get,
             patch("jarvis.tools.fetch_rss_news", return_value=rss_items) as mock_rss,
         ):
@@ -560,7 +562,10 @@ class TestJarvisToolkit(unittest.TestCase):
             "<html><head><title>Stark &amp; Co</title><style>body{color:red}</style></head>"
             "<body><script>alert(1)</script><p>Hello <b>World</b></p></body></html>"
         )
-        with patch("jarvis.tools.requests.get", return_value=_make_response(html_doc)):
+        with (
+            patch("jarvis.tools.requests.get", return_value=_make_response(html_doc)),
+            patch("jarvis.tools._fetch_dom_with_local_browser", return_value=""),
+        ):
             result = self.by_name["fetch_webpage"].invoke({"url": "https://example.com", "max_chars": 500})
         self.assertIn("Stark & Co", result)
         self.assertIn("Hello World", result)
@@ -1106,8 +1111,16 @@ class TestJarvisToolkit(unittest.TestCase):
         ws = scoped["web_search"]
         fw = scoped["fetch_webpage"]
 
-        fake_html = '<html><head><title>Doc</title></head><body><p>Iron Man specs</p></body></html>'
-        with patch("jarvis.tools.requests.get", return_value=_make_response(fake_html)) as mock_get:
+        fake_html = (
+            '<html><head><title>Doc</title></head><body>'
+            '<a class="result__a" href="https://example.com">Iron Man specs</a>'
+            '</body></html>'
+        )
+        with (
+            patch.dict(os.environ, {"SEARXNG_URL": "off"}, clear=True),
+            patch("jarvis.tools.requests.get", return_value=_make_response(fake_html)) as mock_get,
+            patch("jarvis.tools._fetch_dom_with_local_browser", return_value=""),
+        ):
             ws.invoke({"query": "iron man 1"})
             ws.invoke({"query": "iron man 2"})
             capped_ws = ws.invoke({"query": "iron man 3"})
@@ -1122,6 +1135,75 @@ class TestJarvisToolkit(unittest.TestCase):
             budget.reset()
             ws.invoke({"query": "iron man after reset"})
             self.assertEqual(mock_get.call_count, 4)
+
+    def test_web_search_multi_backend_cascade_and_ddg_202_fallback(self) -> None:
+        """Verify autonomous local SearXNG default, DDG 202 fallback, and headless browser fetch.
+
+        :return: None
+        :rtype: None
+
+        **Usage example**::
+
+            case = TestJarvisToolkit()
+            case.setUp()
+            case.test_web_search_multi_backend_cascade_and_ddg_202_fallback()
+        """
+        ws = self.by_name["web_search"]
+        fw = self.by_name["fetch_webpage"]
+
+        # 1. Auto-detects local SearXNG at http://127.0.0.1:8888 with ZERO env vars or API keys
+        searx_resp = _make_response(
+            json_data={
+                "results": [
+                    {
+                        "title": "RwandAir Kinshasa-Kigali",
+                        "url": "https://rwandair.example/fih-kgl",
+                        "content": "Direct flights from 387 EUR.",
+                    }
+                ]
+            }
+        )
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("jarvis.tools.requests.get", return_value=searx_resp) as mock_get,
+        ):
+            out = ws.invoke({"query": "vol kinshasa kigali"})
+        self.assertIn("RwandAir Kinshasa-Kigali", out)
+        self.assertIn("http://127.0.0.1:8888/search", mock_get.call_args[0][0])
+
+        # 2. When local SearXNG is down and DDG returns 202, falls back to RSS and hints ./bin/up
+        ddg_202 = _make_response("bot challenge", status_code=202)
+        ia_empty = _make_response(json_data={"AbstractText": "", "RelatedTopics": []})
+        fake_news = [{"title": "RwandAir FIH-KGL", "link": "https://news.example", "published": "Now", "source": "RFI"}]
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch(
+                "jarvis.tools.requests.get",
+                side_effect=[requests.ConnectionError("refused"), ddg_202, ia_empty],
+            ),
+            patch("jarvis.tools.fetch_rss_news", return_value=fake_news),
+        ):
+            out = ws.invoke({"query": "vol kinshasa kigali"})
+        self.assertIn("RwandAir FIH-KGL", out)
+        self.assertIn("./bin/up", out)
+
+        # 3. fetch_webpage falls back to local headless browser for JS-only SPA shells
+        js_shell = _make_response("<html><body>Please enable JavaScript to view this page.</body></html>")
+        rendered_html = (
+            "<html><head><title>Flights FIH-KGL</title></head>"
+            "<body><p>RwandAir direct flight 425 EUR departing Kinshasa to Kigali.</p></body></html>"
+        )
+        rendered_proc = subprocess.CompletedProcess(["google-chrome"], 0, stdout=rendered_html, stderr="")
+        with (
+            patch("jarvis.tools.requests.get", return_value=js_shell),
+            patch(
+                "jarvis.tools.shutil.which",
+                side_effect=lambda b: "/usr/bin/google-chrome" if b == "google-chrome" else None,
+            ),
+            patch("jarvis.tools._run_subprocess_safe", return_value=(rendered_proc, "")),
+        ):
+            page_out = fw.invoke({"url": "https://flights.example/fih-kgl"})
+        self.assertIn("RwandAir direct flight 425 EUR", page_out)
 
 
 if __name__ == "__main__":

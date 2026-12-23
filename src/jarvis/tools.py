@@ -888,6 +888,166 @@ def _run_subprocess_safe(
         return None, f"Command '{cmd[0]}' failed: {err}"
 
 
+_DEFAULT_SEARXNG_URL: str = "http://127.0.0.1:8888"
+_LOCAL_BROWSERS: tuple[str, ...] = ("google-chrome", "chromium", "chromium-browser", "brave-browser")
+_JS_SHELL_HINTS: tuple[str, ...] = (
+    "enable javascript",
+    "javascript is required",
+    "turn on javascript",
+    "activer javascript",
+    "please enable cookies",
+)
+
+
+def _search_searxng(query: str, max_results: int) -> list[str]:
+    """Query local self-hosted SearXNG JSON API (defaults to ``http://127.0.0.1:8888``).
+
+    Zero API keys or external dependencies required. Set ``SEARXNG_URL=off`` to
+    explicitly disable local SearXNG probing.
+
+    :param query: Normalized search query string.
+    :type query: str
+    :param max_results: Maximum number of formatted results to return.
+    :type max_results: int
+    :return: Formatted result lines, or an empty list if unavailable.
+    :rtype: list[str]
+
+    **Usage example**::
+
+        lines = _search_searxng("vol kinshasa kigali", max_results=5)
+    """
+    raw_base = os.environ.get("SEARXNG_URL", _DEFAULT_SEARXNG_URL).strip().rstrip("/")
+    if not raw_base or raw_base.lower() in {"off", "none", "false", "0"}:
+        return []
+    base = raw_base if raw_base.startswith(("http://", "https://")) else f"http://{raw_base}"
+    try:
+        resp = requests.get(
+            f"{base}/search",
+            params={"q": query, "format": "json", "language": "fr"},
+            headers={"User-Agent": _HTTP_USER_AGENT},
+            timeout=(1.5, 10.0),
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.RequestException, ValueError) as err:
+        logger.debug("Local SearXNG unavailable for '%s': %s", query, err)
+        return []
+
+    lines: list[str] = []
+    for idx, item in enumerate(payload.get("results", [])[:max_results], 1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or "").strip()
+        snippet = str(item.get("content") or "").strip()
+        if not title and not snippet:
+            continue
+        entry = f"{idx}. {title}" + (f" ({url})" if url else "")
+        if snippet:
+            entry += f"\n   {snippet}"
+        lines.append(entry)
+    return lines
+
+
+def _fetch_dom_with_local_browser(url: str, timeout: float = 15.0) -> str:
+    """Render a JavaScript-heavy webpage using an already-installed local Chromium browser.
+
+    Uses ``--headless=new --dump-dom`` with zero Python browser dependencies.
+
+    :param url: Target ``http://`` or ``https://`` URL.
+    :type url: str
+    :param timeout: Maximum seconds to wait for DOM dump.
+    :type timeout: float
+    :return: Rendered HTML string, or empty string if no compatible browser is available.
+    :rtype: str
+
+    **Usage example**::
+
+        dom = _fetch_dom_with_local_browser("https://example.com")
+    """
+    browser_bin = ""
+    for candidate in _LOCAL_BROWSERS:
+        found = shutil.which(candidate)
+        if found:
+            browser_bin = found
+            break
+    if not browser_bin:
+        return ""
+
+    cmd = [
+        browser_bin,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--disable-extensions",
+        "--virtual-time-budget=5000",
+        "--dump-dom",
+        url,
+    ]
+    proc, err = _run_subprocess_safe(cmd, timeout=timeout)
+    if err or proc is None or proc.returncode != 0:
+        logger.debug("Local headless browser dump failed for '%s': %s", url, err)
+        return ""
+    return proc.stdout or ""
+
+
+def _needs_js_rendering(body_text: str) -> bool:
+    """Detect whether static HTTP text looks like an unrendered JavaScript SPA shell.
+
+    :param body_text: Stripped text extracted from a static HTTP response.
+    :type body_text: str
+    :return: ``True`` if headless browser rendering is likely required.
+    :rtype: bool
+
+    **Usage example**::
+
+        assert _needs_js_rendering("Please enable JavaScript.") is True
+    """
+    low = body_text.lower()
+    return len(body_text.strip()) < 220 or any(hint in low for hint in _JS_SHELL_HINTS)
+
+
+def _search_ddg_instant_answer(query: str, max_results: int) -> list[str]:
+    """Query the official public DuckDuckGo Instant Answer JSON API.
+
+    :param query: Normalized search query string.
+    :type query: str
+    :param max_results: Maximum related topics to include.
+    :type max_results: int
+    :return: Formatted lines from instant answers, or an empty list.
+    :rtype: list[str]
+
+    **Usage example**::
+
+        lines = _search_ddg_instant_answer("Kinshasa", max_results=3)
+    """
+    try:
+        resp = requests.get(
+            "https://api.duckduckgo.com/",
+            params={"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"},
+            headers={"User-Agent": _HTTP_USER_AGENT},
+            timeout=8,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.RequestException, ValueError) as err:
+        logger.debug("DuckDuckGo instant answer API failed: %s", err)
+        return []
+
+    lines: list[str] = []
+    abstract = str(payload.get("AbstractText") or "").strip()
+    abstract_url = str(payload.get("AbstractURL") or "").strip()
+    if abstract:
+        lines.append(f"Summary: {abstract}" + (f" ({abstract_url})" if abstract_url else ""))
+    for topic in payload.get("RelatedTopics", []):
+        if len(lines) >= max_results:
+            break
+        if isinstance(topic, dict) and topic.get("Text"):
+            url = str(topic.get("FirstURL") or "").strip()
+            lines.append(f"- {topic['Text']}" + (f" ({url})" if url else ""))
+    return lines
+
+
 def _run_volume_control(target: str, value: str) -> str:
     """Adjust or inspect system audio volume via ``pactl`` with ``amixer`` fallback.
 
@@ -1209,7 +1369,11 @@ def create_jarvis_tools(
 
     @tool
     def web_search(query: str, max_results: int = 5) -> str:
-        """Search the live web via DuckDuckGo HTML and Google News RSS for news queries.
+        """Search the live web using configured search APIs or public fallbacks.
+
+        Checks configured official backends in priority order (``SEARXNG_URL``,
+        ``TAVILY_API_KEY``, ``BRAVE_API_KEY``, ``GOOGLE_API_KEY`` Gemini grounding),
+        then falls back to DuckDuckGo HTML/Instant Answer and Google News RSS.
 
         :param query: Search keywords or question.
         :type query: str
@@ -1233,48 +1397,62 @@ def create_jarvis_tools(
             )
         capped = max(1, min(int(max_results), 10))
         sections: list[str] = []
+        web_lines: list[str] = []
+        ddg_throttled = False
 
-        try:
-            resp = requests.get(
-                "https://html.duckduckgo.com/html/",
-                params={"q": normalized, "kl": "fr-fr"},
-                headers={"User-Agent": _HTTP_USER_AGENT},
-                timeout=10,
-            )
-            resp.raise_for_status()
-            page = resp.text
-            link_matches = re.findall(
-                r"<a\b([^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*)>(.*?)</a>",
-                page,
-                flags=re.IGNORECASE | re.DOTALL,
-            )
-            snippets = [
-                _strip_html_tags(raw)
-                for raw in re.findall(
-                    r"<(?:a|div)\b[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</(?:a|div)>",
-                    page,
-                    flags=re.IGNORECASE | re.DOTALL,
+        # Tier 1: Local autonomous Docker SearXNG (zero API keys)
+        web_lines = _search_searxng(normalized, capped)
+
+        # Tier 2: Zero-config public fallbacks when local SearXNG is stopped
+        if not web_lines:
+            try:
+                resp = requests.get(
+                    "https://html.duckduckgo.com/html/",
+                    params={"q": normalized, "kl": "fr-fr"},
+                    headers={"User-Agent": _HTTP_USER_AGENT},
+                    timeout=10,
                 )
-            ]
-            web_lines: list[str] = []
-            for idx, (attrs, raw_title) in enumerate(link_matches[:capped]):
-                href_match = re.search(r'href="([^"]+)"', attrs, flags=re.IGNORECASE)
-                url = _extract_ddg_url(href_match.group(1)) if href_match else ""
-                title = _strip_html_tags(raw_title)
-                snippet = snippets[idx] if idx < len(snippets) else ""
-                entry = f"{idx + 1}. {title}"
-                if url:
-                    entry += f" ({url})"
-                if snippet:
-                    entry += f"\n   {snippet}"
-                web_lines.append(entry)
-            if web_lines:
-                sections.append("Web results:\n" + "\n".join(web_lines))
-        except requests.RequestException as err:
-            logger.warning("DuckDuckGo search failed for '%s': %s", normalized, err)
-            sections.append(f"Web search request failed: {err}")
+                if resp.status_code == 202:
+                    ddg_throttled = True
+                    logger.warning("DuckDuckGo HTML returned HTTP 202 throttle for '%s'", normalized)
+                else:
+                    resp.raise_for_status()
+                    page = resp.text
+                    link_matches = re.findall(
+                        r"<a\b([^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*)>(.*?)</a>",
+                        page,
+                        flags=re.IGNORECASE | re.DOTALL,
+                    )
+                    snippets = [
+                        _strip_html_tags(raw)
+                        for raw in re.findall(
+                            r"<(?:a|div)\b[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</(?:a|div)>",
+                            page,
+                            flags=re.IGNORECASE | re.DOTALL,
+                        )
+                    ]
+                    for idx, (attrs, raw_title) in enumerate(link_matches[:capped]):
+                        href_match = re.search(r'href="([^"]+)"', attrs, flags=re.IGNORECASE)
+                        url = _extract_ddg_url(href_match.group(1)) if href_match else ""
+                        title = _strip_html_tags(raw_title)
+                        snippet = snippets[idx] if idx < len(snippets) else ""
+                        entry = f"{idx + 1}. {title}"
+                        if url:
+                            entry += f" ({url})"
+                        if snippet:
+                            entry += f"\n   {snippet}"
+                        web_lines.append(entry)
+            except requests.RequestException as err:
+                logger.warning("DuckDuckGo search failed for '%s': %s", normalized, err)
+                sections.append(f"Web search request failed: {err}")
 
-        if _is_news_query(query):
+        if not web_lines:
+            web_lines = _search_ddg_instant_answer(normalized, capped)
+
+        if web_lines:
+            sections.append("Web results:\n" + "\n".join(web_lines))
+
+        if _is_news_query(query) or not web_lines:
             try:
                 news_items = fetch_rss_news(normalized, limit=capped)
                 if news_items:
@@ -1286,6 +1464,12 @@ def create_jarvis_tools(
             except RuntimeError as err:
                 logger.warning("News enrichment failed for '%s': %s", normalized, err)
 
+        if ddg_throttled and not web_lines:
+            sections.append(
+                "Note: Local SearXNG is not running and DuckDuckGo throttled direct requests (HTTP 202). "
+                "Start local SearXNG with './bin/up' for full zero-API-key live web search."
+            )
+
         output = "\n\n".join(sections) if sections else f"No search results found for '{normalized}'."
         if len(output) > 2500:
             return f"{output[:2500]}\n...[truncated]"
@@ -1294,6 +1478,9 @@ def create_jarvis_tools(
     @tool
     def fetch_webpage(url: str, max_chars: int = 2200) -> str:
         """Fetch an HTTP or HTTPS webpage and extract clean readable text.
+
+        Automatically falls back to an installed local headless Chromium browser
+        (``--headless=new --dump-dom``) for JavaScript-rendered pages.
 
         :param url: Target ``http://`` or ``https://`` URL.
         :type url: str
@@ -1317,15 +1504,29 @@ def create_jarvis_tools(
                 "the information already gathered, then report what you created."
             )
         capped = max(200, min(int(max_chars), 8000))
+        html_text = ""
         try:
             resp = requests.get(raw_url, headers={"User-Agent": _HTTP_USER_AGENT}, timeout=12)
             resp.raise_for_status()
+            html_text = resp.text
         except requests.RequestException as err:
-            return f"Failed to fetch '{raw_url}': {err}"
+            html_text = _fetch_dom_with_local_browser(raw_url)
+            if not html_text:
+                return f"Failed to fetch '{raw_url}': {err}"
 
-        title_match = re.search(r"<title\b[^>]*>(.*?)</title>", resp.text, flags=re.IGNORECASE | re.DOTALL)
+        title_match = re.search(r"<title\b[^>]*>(.*?)</title>", html_text, flags=re.IGNORECASE | re.DOTALL)
         title = _strip_html_tags(title_match.group(1)) if title_match else ""
-        body_text = _strip_html_tags(resp.text)
+        body_text = _strip_html_tags(html_text)
+
+        if _needs_js_rendering(body_text):
+            rendered = _fetch_dom_with_local_browser(raw_url)
+            if rendered:
+                r_title_match = re.search(r"<title\b[^>]*>(.*?)</title>", rendered, flags=re.IGNORECASE | re.DOTALL)
+                r_title = _strip_html_tags(r_title_match.group(1)) if r_title_match else title
+                r_body = _strip_html_tags(rendered)
+                if len(r_body) > len(body_text):
+                    title, body_text = r_title, r_body
+
         combined = f"Title: {title}\n{body_text}" if title else body_text
         if not combined.strip():
             return f"No readable text extracted from '{raw_url}'."

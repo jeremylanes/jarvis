@@ -58,11 +58,13 @@ ollama pull ornith:9b
 ollama pull qwen3-vl:8b
 ```
 
-To enable Google Gemini switching, export an API key in your shell environment:
+Start the local zero-API-key web search service (SearXNG in Docker):
 
 ```bash
-export GOOGLE_API_KEY="your-api-key"
+./bin/up
 ```
+
+Optionally copy `src/.env.example` to `src/.env` to customize defaults (loaded automatically at startup — no shell `export` required).
 
 ---
 
@@ -106,7 +108,8 @@ Slash commands can be typed at any prompt:
 
 ## Configuration
 
-Configuration follows strict precedence: **CLI flags > `JARVIS_*` environment variables > built-in defaults**.
+Configuration follows strict precedence: **CLI flags > shell environment > `src/.env` > built-in defaults**.
+See `src/.env.example` for a complete template loaded automatically on startup.
 
 | CLI Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -125,6 +128,8 @@ Configuration follows strict precedence: **CLI flags > `JARVIS_*` environment va
 | `--db-path` | `JARVIS_DB_PATH` | `~/.jarvis/jarvis.db` | SQLite database path for memory, history, and schedules |
 | `--notes-path` | `JARVIS_NOTES_PATH` | `~/.jarvis/notes.json` | JSON file path for quick notes |
 | `--max-history` | `JARVIS_MAX_HISTORY` | `30` | Maximum conversation messages retained |
+
+Local autonomous web search uses the Docker **SearXNG** container started with `./bin/up` (`SEARXNG_URL`, defaults to `http://127.0.0.1:8888`, zero API keys required) and falls back to local headless Chromium/Chrome rendering for JavaScript-heavy pages.
 
 ---
 

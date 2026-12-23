@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
+set -e
 
 # Go to the project root
 cd "$(dirname "$0")/.."
 
-# Export UID and GID for docker compose
 export HOST_UID=$(id -u)
 export HOST_GID=$(id -g)
 
-# Run services
-docker compose -f docker-compose.yml --env-file ./src/.env down
+# Stop local services
+docker compose -f docker-compose.yml down "$@"

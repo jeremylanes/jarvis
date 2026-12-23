@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
+set -e
 
 # Go to the project root
 cd "$(dirname "$0")/.."
 
-# Build with update
-# docker compose -f docker-compose.yml --env-file ./src/.env build --no-cache
-
-# Export UID and GID for docker compose
 export HOST_UID=$(id -u)
 export HOST_GID=$(id -g)
 
-# Run services
-docker compose -f docker-compose.yml --env-file ./src/.env up --build
+# Start local autonomous services (SearXNG web search on http://127.0.0.1:8888)
+docker compose -f docker-compose.yml up -d "$@"

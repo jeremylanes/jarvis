@@ -296,7 +296,8 @@ class TestJarvisOS(unittest.TestCase):
             # Executed via unittest runner
             pass
         """
-        code = main(["--temperature", "9.9"])
+        with patch("jarvis.config._load_default_env_files"):
+            code = main(["--temperature", "9.9"])
         self.assertEqual(code, 1)
 
 

@@ -45,6 +45,7 @@ import math
 import multiprocessing as mp
 import os
 import random
+import signal
 import sys
 import threading
 import time
@@ -1969,6 +1970,7 @@ def _run_hologram_process(
 
         # Invoked automatically by JarvisHologram.start()
     """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     if "QT_QPA_PLATFORM" not in os.environ and os.environ.get("DISPLAY"):
         os.environ["QT_QPA_PLATFORM"] = "xcb"
 

@@ -323,7 +323,9 @@ def build_system_prompt(memory_summary: str = "", now: datetime | None = None) -
             "When asked to research a topic and build or populate a project, perform AT MOST 2 focused web_search "
             "calls (and at most 1 fetch_webpage call if truly required), then IMMEDIATELY stop searching and write "
             "the actual project files with file_manager(action='write', ...) before reporting the exact files "
-            "created. Never loop repeatedly calling web_search or fetch_webpage."
+            "created. Never loop repeatedly calling web_search or fetch_webpage. When the user asks to browse or "
+            "check an interactive site directly (e.g. Google Flights, booking sites), you can also open the exact "
+            "pre-filled URL in their browser with desktop_control(action='open', target=...)."
         ),
         (
             "Strict honesty and tool-first rule:\n"

@@ -16,13 +16,78 @@ from __future__ import annotations
 import argparse
 import math
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 VALID_PROVIDERS: tuple[str, ...] = ("ollama", "gemini")
 _TRUE_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES: frozenset[str] = frozenset({"0", "false", "no", "off"})
+_SRC_DIR: Path = Path(__file__).resolve().parent.parent
+_DEFAULT_ENV_FILES: tuple[Path, ...] = (_SRC_DIR / ".env", _SRC_DIR.parent / ".env")
+
+
+def load_env_file(
+    path: Path | str,
+    target_env: MutableMapping[str, str] | None = None,
+) -> int:
+    """Load ``KEY=VALUE`` pairs from a dotenv file without overwriting existing vars.
+
+    Supports comments (``#``), optional leading ``export ``, and single or double
+    quoted values with zero external dependencies.
+
+    :param path: Path to the dotenv file.
+    :type path: Path | str
+    :param target_env: Target environment mapping (defaults to :data:`os.environ`).
+    :type target_env: MutableMapping[str, str] | None
+    :return: Number of newly populated environment variables.
+    :rtype: int
+
+    **Usage example**::
+
+        loaded = load_env_file("src/.env.example", target_env={})
+    """
+    env_path = Path(path).expanduser()
+    if not env_path.is_file():
+        return 0
+    dest: MutableMapping[str, str] = os.environ if target_env is None else target_env
+    count = 0
+    for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+            val = val[1:-1]
+        if key not in dest and val != "":
+            dest[key] = val
+            count += 1
+    return count
+
+
+def _load_default_env_files() -> None:
+    """Load default local dotenv files into :data:`os.environ` at runtime.
+
+    Checks ``src/.env`` first, then the repository root ``.env``, without
+    overriding variables already present in the shell environment.
+
+    :return: None.
+    :rtype: None
+
+    **Usage example**::
+
+        _load_default_env_files()
+    """
+    for candidate in _DEFAULT_ENV_FILES:
+        load_env_file(candidate)
 
 
 def _parse_bool(raw: str, name: str) -> bool:
@@ -293,7 +358,11 @@ class JarvisConfig:
             cfg = JarvisConfig.from_env_and_args(["--text-only"], env={"JARVIS_PROVIDER": "ollama"})
             assert cfg.text_only is True
         """
-        source = os.environ if env is None else env
+        if env is None:
+            _load_default_env_files()
+            source: Mapping[str, str] = os.environ
+        else:
+            source = env
         cfg = cls()
 
         if raw := source.get("JARVIS_PROVIDER"):
