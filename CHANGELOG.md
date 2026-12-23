@@ -1,3 +1,18 @@
+## [v0.2.0] - 2026-12-23
+
+### Features
+
+- **jarvis**: rebuild J.A.R.V.I.S. as a unified modular personal operating system
+
+### Bug Fixes
+
+- refactor readme
+
+### Other Changes
+
+- **git**: ignore json files
+- **readme**: rewrite README with concise overview, security, and configuration reference
+
 ## v0.1.0 (2026-08-16)
 
 ### Feat
