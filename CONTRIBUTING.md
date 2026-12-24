@@ -2,6 +2,12 @@
 
 Thank you for contributing to J.A.R.V.I.S. Before submitting changes, please review the engineering philosophy and boundaries in [agent.md](agent.md).
 
+## Requirements
+
+- **Docker Engine** and **Docker Compose** (primary runtime)
+- **Linux** (X11 or Wayland with PulseAudio/PipeWire for audio and HUD)
+- Local [Ollama](https://ollama.com) server (`ornith:9b` for reasoning, `qwen3-vl:8b` for vision) and/or an external API key in `src/.env`
+
 ## Development Setup
 
 ### Docker (Recommended)
@@ -11,6 +17,23 @@ Thank you for contributing to J.A.R.V.I.S. Before submitting changes, please rev
 ./bin/up      # Starts background services (local SearXNG)
 ./bin/run     # Launches J.A.R.V.I.S. interactively
 ```
+
+### Scripts (`bin/`)
+
+| Command | Description |
+| :--- | :--- |
+| `./bin/build` | Sync `src/.env` from `src/.env.example` and build the Docker image (`--local` for host `pyenv`) |
+| `./bin/up` | Start background services (`searxng` by default) |
+| `./bin/run` | Run J.A.R.V.I.S. interactively in Docker (`--local` for host, `--help` for CLI flags) |
+| `./bin/test` | Run the test suite in Docker (`--full` for acoustic/HUD checks, `--local` for host) |
+| `./bin/logs [service]` | Stream Docker Compose logs |
+| `./bin/terminal [service]` | Open a shell in a running or ephemeral container (default: `jarvis`) |
+| `./bin/down` | Stop and remove Compose containers |
+
+### Configuration and Interactive Commands
+
+- Edit `src/.env` (template: `src/.env.example`) or pass CLI flags (`./bin/run --help`). Precedence: **CLI flags > shell environment > `src/.env` > defaults**.
+- At runtime, type `/help` for `/status`, `/provider`, `/model`, `/models`, `/memory`, `/timers`, `/clear`, `/wake`, `/watchdog`, and `/quit`.
 
 ### Local Host Mode (Optional)
 
