@@ -1,3 +1,9 @@
+## [v0.4.2] - 2026-12-24
+
+### Other Changes
+
+- keep README focused on overview and move setup instructions to CONTRIBUTING
+
 ## [v0.4.1] - 2026-12-24
 
 ### Other Changes
